@@ -443,6 +443,18 @@ class SentinelUpgradeTests(unittest.TestCase):
         cal_ep = self.client.post("/api/v1/cases/CASE-01/calibrate", headers=self.auth_headers)
         self.assertEqual(cal_ep.status_code, 200)
 
+        # 6. Coordinate-cached DEM slope mode & db_pg parity contract
+        from spatial_math import SpatialMathEngine
+        from app.db_pg import get_db_backend_info
+        sm = SpatialMathEngine()
+        sm._dem_cache[(19.018, 72.848, 24)] = [2.5] * 24
+        iso_cached = sm.generate_anisotropic_isochrone(19.018, 72.848, hours_elapsed=1.0, num_vertices=24, use_live_dem=True)
+        self.assertEqual(iso_cached["metrics"]["isochrone_type"], "TOBLER_ANISOTROPIC_LIVE_DEM")
+        self.assertEqual(iso_cached["metrics"]["average_slope_deg"], 2.5)
+        db_info = get_db_backend_info()
+        self.assertIn("parity_methods", db_info)
+        self.assertGreaterEqual(len(db_info["parity_methods"]), 10)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

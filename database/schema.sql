@@ -455,6 +455,17 @@ CREATE TABLE IF NOT EXISTS sentinel.reporter_reputation (
     updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS sentinel.operatives (
+    op_id VARCHAR(64) PRIMARY KEY,
+    name VARCHAR(120) NOT NULL,
+    role VARCHAR(64) NOT NULL DEFAULT 'officer',
+    password_hash TEXT NOT NULL,
+    is_active INT NOT NULL DEFAULT 1,
+    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    last_login_at TIMESTAMPTZ
+);
+
 GRANT SELECT, INSERT, UPDATE ON sentinel.volunteers TO sentinel_app;
 GRANT SELECT, INSERT, UPDATE ON sentinel.building_blueprints TO sentinel_app;
 GRANT SELECT, INSERT, UPDATE ON sentinel.reporter_reputation TO sentinel_app;
+GRANT SELECT, INSERT, UPDATE ON sentinel.operatives TO sentinel_app;

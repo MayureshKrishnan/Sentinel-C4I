@@ -57,7 +57,7 @@ from app.auth_security import (
     verify_action_token,
     rate_limiter,
 )
-from app.db_pg import get_db_backend_info, upsert_case_postgis
+from app.db_pg import get_db_backend_info, init_pg_runtime_tables, upsert_case_postgis
 from app.db_sqlite import (
     init_db,
     get_all_cases,
@@ -92,11 +92,12 @@ from app.db_sqlite import (
 
 # Initialize database on module load
 init_db()
+init_pg_runtime_tables()
 
 app = FastAPI(
     title="Sentinel V3 Production API",
     description="Real-world C4I Multi-factor AI Credibility & Search Operation Backend with Indian Law Enforcement Integration",
-    version="3.5.0"
+    version="3.6.0"
 )
 
 # CORS configuration (env-restricted in production, localhost-safe for dev)
@@ -333,7 +334,7 @@ def read_case(case_id: str):
     return {"status": "success", "case": case}
 
 @app.get("/api/v1/cases/{case_id}/isochrone")
-def get_case_isochrone(case_id: str):
+def get_case_isochrone(case_id: str, use_live_dem: bool = True, use_osrm_road: bool = False):
     case = get_case_by_id(case_id)
     if not case:
         raise HTTPException(status_code=404, detail="Case folder not found.")
@@ -352,7 +353,9 @@ def get_case_isochrone(case_id: str):
         lkp_lng=float(case["lkp_lng"]),
         hours_elapsed=elapsed,
         base_slope_deg=3.4,
-        num_vertices=24
+        num_vertices=24,
+        use_live_dem=use_live_dem,
+        use_osrm_road=use_osrm_road,
     )
     return {"status": "success", "case_id": case_id, "isochrone": isochrone_data}
 

@@ -519,6 +519,11 @@ def insert_tip(tip_data: dict):
     """, record)
     conn.commit()
     conn.close()
+    try:
+        from app.db_pg import pg_upsert_tip
+        pg_upsert_tip(tip_data)
+    except Exception:
+        pass
     return tip_data
 
 def update_tip_clustering(
@@ -741,6 +746,11 @@ def upsert_volunteer(vol: dict):
     ))
     conn.commit()
     conn.close()
+    try:
+        from app.db_pg import pg_upsert_volunteer
+        pg_upsert_volunteer(vol)
+    except Exception:
+        pass
     return get_all_volunteers()
 
 def save_building_blueprint(building_name: str, floor_number: int, width_m: float, height_m: float, blueprint_data: dict):
@@ -836,6 +846,11 @@ def update_reporter_reputation(reporter_hash: Optional[str], verified_true: bool
     """, (reporter_hash, total, t_cnt, f_cnt, rep_score, now_str))
     conn.commit()
     conn.close()
+    try:
+        from app.db_pg import pg_upsert_reporter_reputation
+        pg_upsert_reporter_reputation(reporter_hash, total, t_cnt, f_cnt, rep_score)
+    except Exception:
+        pass
     return {
         "reporter_hash": reporter_hash,
         "total_verified": total,
@@ -877,6 +892,11 @@ def upsert_pending_operative(op_id: str, name: str, role: str, password_hash: st
     """, (op_id.strip(), name.strip(), role.strip(), password_hash, now_str))
     conn.commit()
     conn.close()
+    try:
+        from app.db_pg import pg_upsert_operative
+        pg_upsert_operative(op_id, name, role, password_hash, is_active=0)
+    except Exception:
+        pass
 
 def get_operative_any_status(op_id: str):
     if not op_id:

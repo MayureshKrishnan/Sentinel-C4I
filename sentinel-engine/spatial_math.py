@@ -1,13 +1,21 @@
 import math
+import os
+import time
+
 
 class SpatialMathEngine:
     def __init__(self):
         # Earth mean radius in km
         self.R = 6371.0088
         # Human exhaustion decay constant (lambda)
-        self.lambda_decay = 0.06 
+        self.lambda_decay = 0.06
         # Average Indian Train/Bus speed in km/h
-        self.avg_transit_speed_kmh = 55.0 
+        self.avg_transit_speed_kmh = 55.0
+        # Coordinate-keyed DEM & OSRM caches + circuit-breaker backoff timestamps
+        self._dem_cache = {}
+        self._osrm_cache = {}
+        self._dem_backoff_until = 0.0
+        self._osrm_backoff_until = 0.0
 
     def calculate_tobler_speed(self, slope_degrees: float) -> float:
         """ 
@@ -49,7 +57,7 @@ class SpatialMathEngine:
         base_slope_deg: float = 3.5, 
         num_vertices: int = 24,
         enable_coast_mask: bool = True,
-        use_live_dem: bool = False,
+        use_live_dem: bool = True,
         use_osrm_road: bool = False,
     ) -> dict:
         """
@@ -126,7 +134,12 @@ class SpatialMathEngine:
         }
 
     def _sample_open_elevation_slopes(self, lat: float, lng: float, num_vertices: int) -> list:
-        """Fetches real terrain elevations around LKP via Open-Elevation with fast timeout fallback."""
+        """Fetches real terrain elevations around LKP via Open-Elevation with coordinate cache & fast circuit-breaker."""
+        cache_key = (round(lat, 3), round(lng, 3), int(num_vertices))
+        if cache_key in self._dem_cache:
+            return self._dem_cache[cache_key]
+        if os.environ.get("SENTINEL_OFFLINE_DEM") == "1" or time.time() < self._dem_backoff_until:
+            return []
         try:
             import urllib.request
             import json as _json
@@ -135,11 +148,12 @@ class SpatialMathEngine:
                 pt = self.destination_point(lat, lng, 1.0, i * (360.0 / num_vertices))
                 sample_pts.append(f"{pt[0]:.5f},{pt[1]:.5f}")
             url = f"https://api.open-elevation.com/api/v1/lookup?locations={'|'.join(sample_pts)}"
-            req = urllib.request.Request(url, headers={"User-Agent": "Sentinel-C4I/3.5"})
-            with urllib.request.urlopen(req, timeout=2.0) as resp:
+            req = urllib.request.Request(url, headers={"User-Agent": "Sentinel-C4I/3.6"})
+            with urllib.request.urlopen(req, timeout=1.2) as resp:
                 data = _json.loads(resp.read().decode("utf-8"))
             results = data.get("results") or []
             if len(results) < num_vertices + 1:
+                self._dem_backoff_until = time.time() + 60.0
                 return []
             center_elev = float(results[0].get("elevation", 0.0))
             slopes = []
@@ -147,12 +161,19 @@ class SpatialMathEngine:
                 rise_m = float(r.get("elevation", center_elev)) - center_elev
                 slope_deg = math.degrees(math.atan2(rise_m, 1000.0))
                 slopes.append(slope_deg)
+            self._dem_cache[cache_key] = slopes
             return slopes
         except Exception:
+            self._dem_backoff_until = time.time() + 60.0
             return []
 
     def _fetch_osrm_corridors(self, lat: float, lng: float, targets: list) -> list:
-        """Fetches walking/road geometry via public OSRM API when online, else returns []."""
+        """Fetches walking/road geometry via public OSRM API with cache and offline backoff."""
+        cache_key = (round(lat, 3), round(lng, 3), len(targets))
+        if cache_key in self._osrm_cache:
+            return self._osrm_cache[cache_key]
+        if os.environ.get("SENTINEL_OFFLINE_DEM") == "1" or time.time() < self._osrm_backoff_until:
+            return []
         routes = []
         try:
             import urllib.request
@@ -162,14 +183,17 @@ class SpatialMathEngine:
                     f"https://router.project-osrm.org/route/v1/foot/"
                     f"{lng:.5f},{lat:.5f};{t_lng:.5f},{t_lat:.5f}?overview=simplified&geometries=geojson"
                 )
-                req = urllib.request.Request(url, headers={"User-Agent": "Sentinel-C4I/3.5"})
-                with urllib.request.urlopen(req, timeout=1.8) as resp:
+                req = urllib.request.Request(url, headers={"User-Agent": "Sentinel-C4I/3.6"})
+                with urllib.request.urlopen(req, timeout=1.2) as resp:
                     payload = _json.loads(resp.read().decode("utf-8"))
                 rlist = payload.get("routes") or []
                 if rlist:
                     coords = rlist[0].get("geometry", {}).get("coordinates") or []
                     routes.append([[c[1], c[0]] for c in coords])
+            if routes:
+                self._osrm_cache[cache_key] = routes
         except Exception:
+            self._osrm_backoff_until = time.time() + 60.0
             return routes
         return routes
 
