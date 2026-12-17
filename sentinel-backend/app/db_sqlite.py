@@ -2,9 +2,30 @@ import sqlite3
 import os
 import json
 import hashlib
+import shutil
+import tempfile
 from datetime import datetime
 
-DB_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "sentinel.db")
+_DEFAULT_DB_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "sentinel.db")
+
+def _resolve_db_path() -> str:
+    parent = os.path.dirname(_DEFAULT_DB_PATH)
+    target_writable = (
+        os.access(_DEFAULT_DB_PATH, os.W_OK)
+        if os.path.exists(_DEFAULT_DB_PATH)
+        else os.access(parent, os.W_OK)
+    )
+    if target_writable:
+        return _DEFAULT_DB_PATH
+    tmp_db = os.path.join(tempfile.gettempdir(), "sentinel.db")
+    if not os.path.exists(tmp_db) and os.path.exists(_DEFAULT_DB_PATH):
+        try:
+            shutil.copy2(_DEFAULT_DB_PATH, tmp_db)
+        except Exception:
+            pass
+    return tmp_db
+
+DB_PATH = _resolve_db_path()
 
 def get_connection():
     conn = sqlite3.connect(DB_PATH)
