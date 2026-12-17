@@ -1436,9 +1436,11 @@
     // --- WEBSOCKET CONNECTION ---
     function initWebSocket() {
       const wsBadge = document.getElementById("wsStatusBadge");
-      const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
-      const wsHost = window.location.host || "127.0.0.1:8000";
-      const ws = new WebSocket(`${wsProto}//${wsHost}/ws/dashboard`);
+      const isVercelEdge = window.location.hostname.endsWith(".vercel.app");
+      const wsUrl = isVercelEdge
+        ? "wss://sentinel-c4i.onrender.com/ws/dashboard"
+        : `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host || "127.0.0.1:8000"}/ws/dashboard`;
+      const ws = new WebSocket(wsUrl);
 
       ws.onopen = function() {
         wsBadge.className = "text-[11px] font-mono tracking-widest text-emerald-400 uppercase font-bold ml-1.5 pl-2 border-l border-zinc-700";
