@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
   <script src="auth_check.js"></script>
+  <script src="/js/sentinel_common.js"></script>
   <meta charset="UTF-8">
   <title>Sentinel V2 | Site Officer Console</title>
   <script src="https://cdn.tailwindcss.com"></script>
@@ -83,7 +84,7 @@
     
     <div class="mb-10 border-b border-gray-800 pb-6">
       <h1 class="text-3xl font-light tracking-tight text-white mb-2">Manual Data Injection</h1>
-      <p class="text-gray-400 font-mono text-xs">Data entered here bypasses standard validation and is piped directly to the PostGIS & DeepFace pipelines.</p>
+      <p class="text-gray-400 font-mono text-xs">Authenticated command console wired directly to Sentinel V3 FastAPI (YuNet+SFace, False-Positive Triage, OpenCV A*, PuLP MILP).</p>
     </div>
 
     <div class="grid grid-cols-1 lg:grid-cols-2 gap-8">
@@ -92,41 +93,41 @@
       <div class="tech-panel p-6">
         <div class="flex justify-between items-center mb-6 border-b border-gray-800 pb-2">
           <h2 class="text-lg font-medium text-white uppercase tracking-widest">Register Subject</h2>
-          <span class="text-[9px] bg-red-900/50 text-red-400 border border-red-500/50 px-2 py-1 rounded">TRAINS DEEPFACE MODEL</span>
+          <span class="text-[9px] bg-emerald-900/50 text-emerald-400 border border-emerald-500/50 px-2 py-1 rounded">YUNET + SFACE ONNX</span>
         </div>
         
         <form class="space-y-5">
           <div class="grid grid-cols-2 gap-4">
             <div>
               <label class="block text-[10px] font-mono text-gray-400 uppercase mb-1">First Name</label>
-              <input type="text" class="w-full px-3 py-2 rounded-sm font-mono text-sm">
+              <input id="ocFirstName" type="text" class="w-full px-3 py-2 rounded-sm font-mono text-sm">
             </div>
             <div>
               <label class="block text-[10px] font-mono text-gray-400 uppercase mb-1">Last Name</label>
-              <input type="text" class="w-full px-3 py-2 rounded-sm font-mono text-sm">
+              <input id="ocLastName" type="text" class="w-full px-3 py-2 rounded-sm font-mono text-sm">
             </div>
           </div>
           
           <div class="grid grid-cols-3 gap-4">
             <div>
               <label class="block text-[10px] font-mono text-gray-400 uppercase mb-1">Age</label>
-              <input type="number" class="w-full px-3 py-2 rounded-sm font-mono text-sm">
+              <input id="ocAge" type="number" class="w-full px-3 py-2 rounded-sm font-mono text-sm">
             </div>
             <div class="col-span-2">
               <label class="block text-[10px] font-mono text-gray-400 uppercase mb-1">Medical Conditions</label>
-              <input type="text" class="w-full px-3 py-2 rounded-sm font-mono text-sm" placeholder="e.g. Diabetic, Asthma">
+              <input id="ocMed" type="text" class="w-full px-3 py-2 rounded-sm font-mono text-sm" placeholder="e.g. Diabetic, Asthma">
             </div>
           </div>
 
           <div>
             <label class="block text-[10px] font-mono text-gray-400 uppercase mb-1">Reference Image (For AI Vectorization)</label>
             <div class="border border-dashed border-gray-600 p-4 rounded bg-black text-center">
-              <input type="file" class="w-full text-xs text-gray-400" accept="image/*">
+              <input id="ocRefImg" type="file" class="w-full text-xs text-gray-400" accept="image/*">
             </div>
-            <p class="text-[9px] text-gray-500 mt-1 font-mono">This image will be hashed by DeepFace to create the baseline comparison vector.</p>
+            <p class="text-[9px] text-gray-500 mt-1 font-mono">Extracts 128-D SFace facial vector stored on the case record.</p>
           </div>
 
-          <button type="button" class="w-full py-3 bg-white text-black font-bold uppercase tracking-widest text-xs hover:bg-gray-200 transition-all mt-4">
+          <button type="button" onclick="ocCreateCase()" class="w-full py-3 bg-white text-black font-bold uppercase tracking-widest text-xs hover:bg-gray-200 transition-all mt-4">
             Initialize Subject Record
           </button>
         </form>
@@ -141,41 +142,41 @@
         
         <form class="space-y-5">
           <div>
-            <label class="block text-[10px] font-mono text-gray-400 uppercase mb-1">Target Subject ID</label>
-            <select class="w-full px-3 py-2 rounded-sm font-mono text-sm">
-              <option>P0-9942 (Arjun Mehta)</option>
-              <option>P0-1044 (Sarah Jenkins)</option>
+            <label class="block text-[10px] font-mono text-gray-400 uppercase mb-1">Target Case ID</label>
+            <select id="ocCaseId" class="w-full px-3 py-2 rounded-sm font-mono text-sm">
+              <option value="CASE-01">CASE-01 (Arjun Mehta)</option>
+              <option value="CASE-02">CASE-02 (Raj Kondvilkar)</option>
             </select>
           </div>
 
           <div class="grid grid-cols-2 gap-4">
             <div>
               <label class="block text-[10px] font-mono text-gray-400 uppercase mb-1">Latitude</label>
-              <input type="text" class="w-full px-3 py-2 rounded-sm font-mono text-sm" value="19.0330">
+              <input id="ocLat" type="text" class="w-full px-3 py-2 rounded-sm font-mono text-sm" value="19.0182">
             </div>
             <div>
               <label class="block text-[10px] font-mono text-gray-400 uppercase mb-1">Longitude</label>
-              <input type="text" class="w-full px-3 py-2 rounded-sm font-mono text-sm" value="73.0297">
+              <input id="ocLng" type="text" class="w-full px-3 py-2 rounded-sm font-mono text-sm" value="72.8481">
             </div>
           </div>
 
           <div>
             <label class="block text-[10px] font-mono text-gray-400 uppercase mb-1">Observation Notes</label>
-            <textarea class="w-full px-3 py-2 rounded-sm font-mono text-sm h-20" placeholder="Enter manual intelligence report..."></textarea>
+            <textarea id="ocMsg" class="w-full px-3 py-2 rounded-sm font-mono text-sm h-20" placeholder="Enter manual intelligence report..."></textarea>
           </div>
 
           <div>
             <label class="block text-[10px] font-mono text-gray-400 uppercase mb-1">CCTV / Field Image Upload</label>
             <div class="border border-dashed border-gray-600 p-4 rounded bg-black text-center flex items-center justify-between">
-              <input type="file" class="text-xs text-gray-400" accept="image/*">
+              <input id="ocTipImg" type="file" class="text-xs text-gray-400" accept="image/*">
               <div class="flex items-center gap-2">
                 <input type="checkbox" id="force_eval" checked>
-                <label for="force_eval" class="text-[10px] font-mono text-red-400 uppercase">Force DeepFace Eval</label>
+                <label for="force_eval" class="text-[10px] font-mono text-emerald-400 uppercase">Run YuNet+SFace CV</label>
               </div>
             </div>
           </div>
 
-          <button type="button" class="w-full py-3 bg-red-600 text-white font-bold uppercase tracking-widest text-xs hover:bg-red-500 transition-all mt-4 border border-red-400">
+          <button type="button" onclick="ocInjectTip()" class="w-full py-3 bg-red-600 text-white font-bold uppercase tracking-widest text-xs hover:bg-red-500 transition-all mt-4 border border-red-400">
             Transmit to Pipeline &rarr;
           </button>
         </form>
@@ -192,12 +193,12 @@
           <div class="text-emerald-500">ONLINE (Sync: 0ms)</div>
         </div>
         <div class="bg-black p-3 border border-gray-800">
-          <div class="text-gray-500 mb-1">DeepFace Engine</div>
-          <div class="text-emerald-500">IDLE (GPU: RTX 4090)</div>
+          <div class="text-gray-500 mb-1">CV Biometric Engine</div>
+          <div class="text-emerald-500">YuNet + SFace + HOG</div>
         </div>
         <div class="bg-black p-3 border border-gray-800">
-          <div class="text-gray-500 mb-1">LoRa Mesh Node</div>
-          <div class="text-yellow-500">WAITING FOR PACKETS</div>
+          <div class="text-gray-500 mb-1">Dispatch Solver</div>
+          <div class="text-emerald-400">PuLP CBC + A* LIVE</div>
         </div>
         <div class="bg-black p-3 border border-gray-800">
           <div class="text-gray-500 mb-1">Access Control</div>
@@ -239,5 +240,87 @@
 
   </main>
 
+  <script>
+    async function fileToB64(input) {
+      if (!input || !input.files || !input.files[0]) return null;
+      return new Promise((res) => {
+        const r = new FileReader();
+        r.onload = () => res(r.result);
+        r.onerror = () => res(null);
+        r.readAsDataURL(input.files[0]);
+      });
+    }
+
+    async function loadOcCases() {
+      try {
+        const r = await fetch('/api/v1/cases');
+        const d = await r.json();
+        const sel = document.getElementById('ocCaseId');
+        if (sel && Array.isArray(d.cases) && d.cases.length) {
+          sel.innerHTML = '';
+          d.cases.forEach(c => {
+            const opt = document.createElement('option');
+            opt.value = c.id;
+            opt.textContent = `${c.id} (${c.name})`;
+            sel.appendChild(opt);
+          });
+        }
+      } catch (e) {}
+    }
+
+    async function ocCreateCase() {
+      const fn = (document.getElementById('ocFirstName').value || '').trim();
+      const ln = (document.getElementById('ocLastName').value || '').trim();
+      if (!fn) { alert('Enter First Name'); return; }
+      const refB64 = await fileToB64(document.getElementById('ocRefImg'));
+      const resp = await window.SentinelCommon.authFetch('/api/v1/cases', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: `${fn} ${ln}`.trim(),
+          age: document.getElementById('ocAge').value || 'Unknown',
+          lkp: 'Dadar Sector Command Injection',
+          lkp_lat: 19.0178,
+          lkp_lng: 72.8478,
+          med: document.getElementById('ocMed').value || 'None',
+          ref_image_b64: refB64
+        })
+      });
+      const data = await resp.json();
+      if (resp.ok) {
+        alert(`Case ${data.case.id} created (Biometric enrolled: ${data.biometric_enrolled})`);
+        loadOcCases();
+      } else {
+        alert(data.detail || 'Case creation failed');
+      }
+    }
+
+    async function ocInjectTip() {
+      const imgB64 = await fileToB64(document.getElementById('ocTipImg'));
+      const resp = await fetch('/api/v1/tips/inject', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          case_id: document.getElementById('ocCaseId').value,
+          lat: parseFloat(document.getElementById('ocLat').value || '19.0182'),
+          lng: parseFloat(document.getElementById('ocLng').value || '72.8481'),
+          source: 'Police Officer Override',
+          reporter_type: 'police',
+          signal_type: 'Police CCTV',
+          message: document.getElementById('ocMsg').value || 'Officer manual tip injection',
+          score: 80,
+          image_b64: imgB64
+        })
+      });
+      const data = await resp.json();
+      if (resp.ok) {
+        alert(`Tip ${data.tip.id} -> ${data.tip.triage_status} (Cred: ${data.tip.credibility_score}%)`);
+      } else {
+        alert(data.detail || 'Tip injection failed');
+      }
+    }
+
+    loadOcCases();
+  </script>
 </body>
 </html>

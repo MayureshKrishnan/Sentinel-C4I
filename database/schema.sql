@@ -85,6 +85,8 @@ CREATE TABLE sentinel.cases (
     cctns_fir VARCHAR(100),
     police_station VARCHAR(255),
     bns_section VARCHAR(255),
+    ref_face_embedding_json TEXT,
+    ref_face_embeddings_list_json TEXT,
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -96,6 +98,8 @@ CREATE TABLE sentinel.triage_config (
     cluster_eps_km DOUBLE PRECISION NOT NULL DEFAULT 0.6,
     cluster_time_window_mins DOUBLE PRECISION NOT NULL DEFAULT 45.0,
     decay_lambda_per_min DOUBLE PRECISION NOT NULL DEFAULT 0.015,
+    use_calibrated_weights BOOLEAN NOT NULL DEFAULT FALSE,
+    learned_weights_json TEXT,
     updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -416,3 +420,41 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = sentinel, pg_temp;
 
 REVOKE ALL ON FUNCTION sentinel.insert_audit_entry(varchar, jsonb, varchar) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION sentinel.insert_audit_entry TO sentinel_app;
+
+-- -----------------------------------------------------------------------------
+-- V3.5 FIELD RESPONDERS, BLUEPRINTS & REPORTER REPUTATION TABLES
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS sentinel.volunteers (
+    id VARCHAR(64) PRIMARY KEY,
+    name VARCHAR(120) NOT NULL,
+    specialty VARCHAR(120) DEFAULT 'Field Responder',
+    lat DOUBLE PRECISION NOT NULL CHECK (lat >= -90 AND lat <= 90),
+    lng DOUBLE PRECISION NOT NULL CHECK (lng >= -180 AND lng <= 180),
+    current_floor INT DEFAULT 0,
+    speed_kmh DOUBLE PRECISION DEFAULT 12.0,
+    status VARCHAR(32) NOT NULL DEFAULT 'AVAILABLE',
+    updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS sentinel.building_blueprints (
+    id VARCHAR(160) PRIMARY KEY,
+    building_name VARCHAR(120) NOT NULL,
+    floor_number INT DEFAULT 0,
+    width_m DOUBLE PRECISION DEFAULT 40.0,
+    height_m DOUBLE PRECISION DEFAULT 24.0,
+    blueprint_json JSONB NOT NULL,
+    updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS sentinel.reporter_reputation (
+    reporter_hash VARCHAR(64) PRIMARY KEY,
+    total_verified INT NOT NULL DEFAULT 0,
+    verified_true_count INT NOT NULL DEFAULT 0,
+    confirmed_false_count INT NOT NULL DEFAULT 0,
+    reputation_score NUMERIC(5,2) NOT NULL DEFAULT 50.0,
+    updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+GRANT SELECT, INSERT, UPDATE ON sentinel.volunteers TO sentinel_app;
+GRANT SELECT, INSERT, UPDATE ON sentinel.building_blueprints TO sentinel_app;
+GRANT SELECT, INSERT, UPDATE ON sentinel.reporter_reputation TO sentinel_app;

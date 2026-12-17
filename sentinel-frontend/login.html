@@ -328,14 +328,8 @@
       const opId = document.getElementById('login-id').value.trim();
       const pass = document.getElementById('login-pass').value;
       const errorDiv = document.getElementById('login-error');
-      
-      // Master Admin Bypass Check
-      if ((opId === 'ADMIN-MASTER' && pass === 'Sentinel-Alpha-2026') || (opId.toLowerCase() === 'admin' && pass === 'admin')) {
-        completeLogin('master_admin_token', 'admin');
-        return;
-      }
 
-      // Check backend login endpoint
+      // Verify credentials cryptographically against backend PBKDF2 + HS256 JWT service
       try {
         const response = await fetch(`${API_BASE}/api/v1/auth/login`, {
           method: 'POST',
@@ -345,7 +339,7 @@
         
         if (response.ok) {
           const data = await response.json();
-          completeLogin(data.token || 'token_' + opId, data.role || 'officer');
+          completeLogin(data.token, data.role || 'officer');
           return;
         } else {
           const errData = await response.json().catch(() => ({}));
@@ -356,21 +350,7 @@
           return;
         }
       } catch (err) {
-        const storedId = localStorage.getItem('sentinel_op_id');
-        const storedPass = localStorage.getItem('sentinel_pass');
-        const isApproved = localStorage.getItem('approved_' + opId) === 'true';
-        const isRejected = localStorage.getItem('approved_' + opId) === 'false';
-
-        if (!storedId || opId !== storedId || pass !== storedPass) {
-          errorDiv.innerText = "[ACCESS DENIED] Invalid Operative ID or Passkey.";
-        } else if (isRejected) {
-          errorDiv.innerText = "[CLEARANCE DENIED] Your request was permanently rejected by Master Admin.";
-        } else if (!isApproved) {
-          errorDiv.innerText = "[QUARANTINE] Clearance pending Commander approval via email.";
-        } else {
-          completeLogin('mock_token_' + opId, 'officer');
-          return;
-        }
+        errorDiv.innerText = "[GATEWAY OFFLINE] Unable to reach authentication server.";
         errorDiv.className = "bg-red-950/70 border border-red-500 text-red-300 text-xs font-mono p-3 rounded";
         errorDiv.classList.remove('hidden');
       }

@@ -10,9 +10,13 @@ Specialized for:
 import math
 import hashlib
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 import re
 from typing import Dict, List, Any, Tuple, Optional
+try:
+    from rapidfuzz import fuzz as _rf_fuzz
+except ImportError:
+    _rf_fuzz = None
 
 # --- 1. MUMBAI SUBURBAN RAILWAY INFRASTRUCTURE ---
 MUMBAI_LOCAL_STATIONS = [
@@ -108,17 +112,26 @@ def haversine_dist(lat1, lon1, lat2, lon2) -> float:
          math.sin(dlon / 2) ** 2)
     return R * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
 
-def compute_indian_transit_network(lkp_lat: float, lkp_lng: float, elapsed_hours: float = 1.0) -> Dict[str, Any]:
+def compute_indian_transit_network(
+    lkp_lat: float,
+    lkp_lng: float,
+    elapsed_hours: float = 1.0,
+    custom_stations: Optional[List[Dict[str, Any]]] = None,
+    custom_tolls: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
     """
     Computes reachability across:
     1. Suburban railway stations (average local train speed ~35 km/h including stops)
     2. FASTag perimeter toll nakas (vehicular speed ~60-80 km/h)
+    Supports custom station/toll datasets for multi-city deployment beyond Mumbai.
     """
     elapsed_minutes = max(15.0, elapsed_hours * 60.0)
+    station_pool = custom_stations if custom_stations is not None else MUMBAI_LOCAL_STATIONS
+    toll_pool = custom_tolls if custom_tolls is not None else FASTAG_TOLL_PLAZAS
 
     # 1. Evaluate Railway Station Reachability
     stations_output = []
-    for st in MUMBAI_LOCAL_STATIONS:
+    for st in station_pool:
         dist_km = haversine_dist(lkp_lat, lkp_lng, st["lat"], st["lng"])
         # Suburban train travel time estimate: ~1.5 mins per km + 3 mins station dwell
         train_travel_mins = round((dist_km / 35.0) * 60.0 + 3.0, 1)
@@ -152,7 +165,7 @@ def compute_indian_transit_network(lkp_lat: float, lkp_lng: float, elapsed_hours
 
     # 2. Evaluate FASTag Toll Plaza Interception Windows (Vehicular Transit at 80 km/h)
     fastag_output = []
-    for toll in FASTAG_TOLL_PLAZAS:
+    for toll in toll_pool:
         dist_km = haversine_dist(lkp_lat, lkp_lng, toll["lat"], toll["lng"])
         # Highway travel time at 80 km/h with 15 mins city traffic buffer
         vehicular_mins = round((dist_km / 80.0) * 60.0 + 15.0, 1)
@@ -325,6 +338,56 @@ def evaluate_dossier_attribute_match(text: str, extracted_entities: Dict[str, An
     return {"match_score": 0.5, "conflict_risk": 0.0, "matched_attributes": [], "conflicting_colors": []}
 
 
+def extract_relative_sighting_time(text: str, ref_now: Optional[datetime] = None) -> Optional[str]:
+    """
+    Extracts relative sighting offsets ('20 mins ago', '1 hour ago', '30 min pehle')
+    or explicit clock times ('at 14:25') and returns '%Y-%m-%d %H:%M:%S' if found.
+    """
+    if not text:
+        return None
+    now = ref_now or datetime.now()
+    tl = text.lower()
+    m_min = re.search(r"\b(\d{1,3})\s*(?:min|mins|minute|minutes|minit)\s*(?:ago|back|pehle|पूर्वी)\b", tl)
+    if m_min:
+        return (now - timedelta(minutes=int(m_min.group(1)))).strftime("%Y-%m-%d %H:%M:%S")
+    m_hr = re.search(r"\b(\d{1,2})\s*(?:hr|hrs|hour|hours|ghante|तास)\s*(?:ago|back|pehle|पूर्वी)\b", tl)
+    if m_hr:
+        return (now - timedelta(hours=int(m_hr.group(1)))).strftime("%Y-%m-%d %H:%M:%S")
+    m_clock = re.search(r"\b(?:at|around|@)\s*(\d{1,2}):(\d{2})(?:\s*(am|pm))?\b", tl)
+    if m_clock:
+        hr = int(m_clock.group(1))
+        mn = int(m_clock.group(2))
+        ampm = m_clock.group(3)
+        if ampm == "pm" and hr < 12:
+            hr += 12
+        elif ampm == "am" and hr == 12:
+            hr = 0
+        if 0 <= hr <= 23 and 0 <= mn <= 59:
+            candidate = now.replace(hour=hr, minute=mn, second=0, microsecond=0)
+            if candidate > now:
+                candidate -= timedelta(days=1)
+            return candidate.strftime("%Y-%m-%d %H:%M:%S")
+    return None
+
+
+def _fuzzy_token_match(token: str, vocab: Dict[str, str], min_ratio: float = 79.0) -> Optional[str]:
+    if token in vocab:
+        return vocab[token]
+    if _rf_fuzz is None or len(token) < 4:
+        return None
+    eff_min = 84.0 if len(token) == 4 else min_ratio
+    best_val = None
+    best_score = eff_min
+    for k, v in vocab.items():
+        if not k.isascii():
+            continue
+        score = _rf_fuzz.ratio(token, k)
+        if score >= best_score:
+            best_score = score
+            best_val = v
+    return best_val
+
+
 def parse_indic_tip(text: str) -> Dict[str, Any]:
     """
     Parses Marathi, Hindi, or Hinglish crowdsourced tip text,
@@ -367,17 +430,27 @@ def parse_indic_tip(text: str) -> Dict[str, Any]:
             if v not in extracted["landmarks"]:
                 extracted["landmarks"].append(v)
 
-    # Match Indic + English colors
-    for k, v in {**INDIC_DICTIONARY["colors"], **ENGLISH_COLORS}.items():
+    # Match Indic + English colors (exact + RapidFuzz)
+    all_colors = {**INDIC_DICTIONARY["colors"], **ENGLISH_COLORS}
+    for k, v in all_colors.items():
         if re.search(rf"\b{re.escape(k)}\b", text_lower) or (not k.isascii() and k in text):
             if v not in extracted["colors"]:
                 extracted["colors"].append(v)
 
-    # Match Indic + English clothing
-    for k, v in {**INDIC_DICTIONARY["clothing"], **ENGLISH_CLOTHING}.items():
+    # Match Indic + English clothing (exact + RapidFuzz)
+    all_clothing = {**INDIC_DICTIONARY["clothing"], **ENGLISH_CLOTHING}
+    for k, v in all_clothing.items():
         if re.search(rf"\b{re.escape(k)}\b", text_lower) or (not k.isascii() and k in text):
             if v not in extracted["clothing"]:
                 extracted["clothing"].append(v)
+
+    for tok in re.findall(r"[a-z]+", text_lower):
+        c_hit = _fuzzy_token_match(tok, all_colors)
+        if c_hit and c_hit not in extracted["colors"]:
+            extracted["colors"].append(c_hit)
+        cl_hit = _fuzzy_token_match(tok, all_clothing)
+        if cl_hit and cl_hit not in extracted["clothing"]:
+            extracted["clothing"].append(cl_hit)
 
     # Match behavior
     for k, v in INDIC_DICTIONARY["verbs_status"].items():
@@ -386,6 +459,7 @@ def parse_indic_tip(text: str) -> Dict[str, Any]:
                 extracted["behavior"].append(v)
 
     indoor_cues = extract_indoor_cues_from_text(text)
+    relative_time = extract_relative_sighting_time(text)
 
     # Construct synthesized English operational translation if Indic
     if detected_lang != "en":
@@ -416,6 +490,7 @@ def parse_indic_tip(text: str) -> Dict[str, Any]:
         "translated_summary": translated_summary,
         "extracted_entities": extracted,
         "indoor_cues": indoor_cues,
+        "relative_sighting_time": relative_time,
         "is_indic": detected_lang != "en"
     }
 

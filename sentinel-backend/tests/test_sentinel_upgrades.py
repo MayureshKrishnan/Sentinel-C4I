@@ -35,13 +35,20 @@ class SentinelUpgradeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.client = TestClient(app)
+        login_res = cls.client.post("/api/v1/auth/login", json={
+            "op_id": "ADMIN-MASTER",
+            "password": os.environ.get("SEED_ADMIN_PASSWORD", "Sentinel-Alpha-2026"),
+        })
+        assert login_res.status_code == 200, f"Seeded admin login failed: {login_res.text}"
+        cls.token = login_res.json()["token"]
+        cls.auth_headers = {"Authorization": f"Bearer {cls.token}"}
 
     def test_1_spatiotemporal_distinct_corroboration_and_spam_filter(self):
         """
         Single-source rapid burst should be QUARANTINED as spam/duplicate,
         whereas two distinct reporters in the same area & time window should corroborate to ACTIONABLE.
         """
-        case_res = self.client.post("/api/v1/cases", json={
+        case_res = self.client.post("/api/v1/cases", headers=self.auth_headers, json={
             "name": "Test Subject Alpha",
             "age": "12",
             "lkp": "Dadar West",
@@ -127,7 +134,7 @@ class SentinelUpgradeTests(unittest.TestCase):
         self.assertEqual(r_far.json()["tip"]["triage_status"], "QUARANTINED")
 
         # Verify outcomes & check Confusion Matrix (TP=1, TN=2, FN=1 if tip1 verified true or FP if false)
-        v_tp = self.client.post(f"/api/v1/tips/{tip2['id']}/verify", json={
+        v_tp = self.client.post(f"/api/v1/tips/{tip2['id']}/verify", headers=self.auth_headers, json={
             "outcome": "VERIFIED_TRUE",
             "actor_type": "VOLUNTEER",
             "actor_id": "VOL-01",
@@ -135,7 +142,7 @@ class SentinelUpgradeTests(unittest.TestCase):
         })
         self.assertEqual(v_tp.status_code, 200)
 
-        v_tn = self.client.post(f"/api/v1/tips/{r_far.json()['tip']['id']}/verify", json={
+        v_tn = self.client.post(f"/api/v1/tips/{r_far.json()['tip']['id']}/verify", headers=self.auth_headers, json={
             "outcome": "CONFIRMED_FALSE",
             "actor_type": "OPERATOR",
             "actor_id": "CMD-OP1",
@@ -157,7 +164,7 @@ class SentinelUpgradeTests(unittest.TestCase):
         self.assertGreater(len(ig["guidance_plans"]), 0)
         self.assertGreater(len(ig["assignments"]), 0)
         asn_id = ig["assignments"][0]["id"]
-        st_res = self.client.post(f"/api/v1/assignments/{asn_id}/status", json={"status": "ON_SITE"})
+        st_res = self.client.post(f"/api/v1/assignments/{asn_id}/status", headers=self.auth_headers, json={"status": "ON_SITE"})
         self.assertEqual(st_res.status_code, 200)
 
         # Check immutable tip history audit trail
@@ -300,11 +307,11 @@ class SentinelUpgradeTests(unittest.TestCase):
         m_same = v_eng.match_face_embeddings(emb, emb)
         self.assertTrue(m_same["biometric_match"])
         self.assertGreaterEqual(m_same["cosine_similarity"], 0.99)
-        ref_res = self.client.post("/api/v1/cases/CASE-01/reference-photo", json={"ref_image_b64": b64_blue})
+        ref_res = self.client.post("/api/v1/cases/CASE-01/reference-photo", headers=self.auth_headers, json={"ref_image_b64": b64_blue})
         self.assertEqual(ref_res.status_code, 200)
 
         # 3. OpenCV Morphological Blueprint + Distance-Transform A* Solver
-        bp_res = self.client.post("/api/v1/blueprints/analyze", json={
+        bp_res = self.client.post("/api/v1/blueprints/analyze", headers=self.auth_headers, json={
             "building_name": "Shanti Niketan Apartments",
             "floor_number": 4,
             "width_m": 40.0,
@@ -335,7 +342,7 @@ class SentinelUpgradeTests(unittest.TestCase):
         vols = v_list.json()["volunteers"]
         self.assertGreaterEqual(len(vols), 4)
 
-        v_add = self.client.post("/api/v1/volunteers", json={
+        v_add = self.client.post("/api/v1/volunteers", headers=self.auth_headers, json={
             "name": "Unit V-Test",
             "specialty": "Indoor Breach & Sweep",
             "lat": 19.0191,
@@ -368,6 +375,73 @@ class SentinelUpgradeTests(unittest.TestCase):
         ])
         self.assertTrue(cal["calibrated"])
         self.assertIn("recommended_actionable_threshold", cal)
+
+    def test_6_v35_security_auth_reputation_nlp_cv_sse_and_gps(self):
+        from indian_c4i import parse_indic_tip, compute_indian_transit_network
+        from vision_cv import VisionCVEngine
+        from triage_fp import compute_adaptive_eps_km
+
+        # 1. Auth enforcement: unauthenticated and forged JWT must fail with 401
+        self.assertEqual(self.client.post("/api/v1/cases", json={
+            "name": "NoAuth", "lkp": "X", "lkp_lat": 19.0, "lkp_lng": 72.8
+        }).status_code, 401)
+        self.assertEqual(self.client.post(
+            "/api/v1/volunteers",
+            headers={"Authorization": "Bearer invalid.jwt.token"},
+            json={"name": "Fake", "lat": 19.0, "lng": 72.8}
+        ).status_code, 401)
+        self.assertEqual(self.client.get("/api/v1/auth/approve?op_id=OP-X&sig=bad").status_code, 403)
+
+        # Register pending operative and ensure login is quarantined (403) or wrong pw (401)
+        reg = self.client.post("/api/v1/auth/register", json={
+            "name": "Inspector Rao",
+            "op_id": "INSP-RAO-9",
+            "role": "officer",
+            "password": "StrongPassword!99"
+        })
+        self.assertEqual(reg.status_code, 200)
+        self.assertEqual(self.client.get("/api/v1/auth/status/INSP-RAO-9").json()["status"], "pending")
+        self.assertEqual(self.client.post("/api/v1/auth/login", json={"op_id": "INSP-RAO-9", "password": "wrong"}).status_code, 401)
+        self.assertEqual(self.client.post("/api/v1/auth/login", json={"op_id": "INSP-RAO-9", "password": "StrongPassword!99"}).status_code, 403)
+
+        # 2. RapidFuzz fuzzy Indic typo matching & relative sighting time extraction
+        fuzzy_tip = parse_indic_tip("Seen 15 mins ago wearing neela shrit near phool market")
+        self.assertIsNotNone(fuzzy_tip["relative_sighting_time"])
+        self.assertIn("Blue", fuzzy_tip["extracted_entities"]["colors"])
+        self.assertIn("Shirt", fuzzy_tip["extracted_entities"]["clothing"])
+
+        # Custom multi-city transit dataset parameterization
+        custom_net = compute_indian_transit_network(
+            28.6139, 77.2090, elapsed_hours=1.0,
+            custom_stations=[{"id": "NDLS", "name": "New Delhi Rly Stn", "line": "NR", "lat": 28.6419, "lng": 77.2195, "grp_station": "GRP New Delhi"}],
+            custom_tolls=[]
+        )
+        self.assertEqual(custom_net["railway_nodes"][0]["id"], "NDLS")
+
+        # 3. Multi-embedding L2 centroid merge & Adaptive DBSCAN eps_km
+        v_eng = VisionCVEngine()
+        merged = v_eng.merge_face_embeddings([[1.0] + [0.0] * 127, [0.0, 1.0] + [0.0] * 126])
+        self.assertEqual(len(merged), 128)
+        self.assertGreater(compute_adaptive_eps_km(0.6, "VEHICULAR_SUSPECT", 2), compute_adaptive_eps_km(0.6, "ELDERLY", 20))
+
+        # 4. Volunteer GPS heartbeat & health-detail & SSE & frontend pages
+        hb_res = self.client.post("/api/v1/volunteers/VOL-01/heartbeat", json={
+            "lat": 19.0195, "lng": 72.8460, "current_floor": 3, "status": "ON_SITE"
+        })
+        self.assertEqual(hb_res.status_code, 200)
+        hd = self.client.get("/api/v1/system/health-detail")
+        self.assertEqual(hd.status_code, 200)
+        self.assertIn("database", hd.json())
+        sse = self.client.get("/api/v1/events/stream?once=1")
+        self.assertEqual(sse.status_code, 200)
+        self.assertIn("CONNECTED", sse.text)
+        self.assertEqual(self.client.get("/volunteer_mobile.html").status_code, 200)
+        self.assertEqual(self.client.get("/pipeline.html").status_code, 200)
+        self.assertEqual(self.client.get("/js/sentinel_common.js").status_code, 200)
+
+        # 5. Calibrated weight persistence in triage_config
+        cal_ep = self.client.post("/api/v1/cases/CASE-01/calibrate", headers=self.auth_headers)
+        self.assertEqual(cal_ep.status_code, 200)
 
 
 if __name__ == "__main__":

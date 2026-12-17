@@ -206,6 +206,31 @@ class FalsePositiveTriageEngine:
             "max_text_similarity": round(max_jaccard, 2),
         }
 
+        # Optional closed-loop LogisticRegression weight blend when enabled
+        cfg = config or {}
+        use_calibrated = bool(cfg.get("use_calibrated_weights")) and isinstance(cfg.get("learned_weights"), dict)
+        calibrated_delta = 0.0
+        if use_calibrated:
+            lw = cfg["learned_weights"]
+            cred_w = float(lw.get("credibility_score", 0.0))
+            fp_w = float(lw.get("fp_risk_score", 0.0))
+            # Bounded adaptation delta +/- 12 pts so physics & sanity remain authoritative
+            calibrated_delta = max(-12.0, min(12.0, (cred_w * 4.0) - (fp_w * 3.0)))
+
+        # Reporter longitudinal reputation modifier (from reporter_reputation table)
+        rep_meta = tip.get("reporter_reputation") or {}
+        rep_score = float(rep_meta.get("reputation_score", 50.0)) if rep_meta else 50.0
+        rep_verified_n = int(rep_meta.get("total_verified", 0)) if rep_meta else 0
+        rep_fp_adj = 0.0
+        rep_cred_adj = 0.0
+        if rep_verified_n >= 2:
+            # Deviation from neutral 50
+            delta_50 = rep_score - 50.0
+            rep_cred_adj = max(-12.0, min(10.0, delta_50 * 0.25))
+            rep_fp_adj = max(-8.0, min(12.0, -delta_50 * 0.22))
+        fp_signals["reporter_reputation_score"] = round(rep_score, 1)
+        fp_signals["reporter_verified_count"] = rep_verified_n
+
         weighted_risk = (
             0.26 * lkp_risk
             + 0.22 * anchor_risk
@@ -215,7 +240,7 @@ class FalsePositiveTriageEngine:
             + 0.07 * uncorroborated_risk
             + 0.08 * attribute_conflict_risk
         )
-        fp_risk_score = round(min(100.0, weighted_risk * 100.0), 2)
+        fp_risk_score = round(max(0.0, min(100.0, weighted_risk * 100.0 + rep_fp_adj)), 2)
         if lkp_impossible or anchor_risk >= 0.95 or spam_duplicate_risk >= 0.90:
             fp_risk_score = max(fp_risk_score, 85.0)
 
@@ -231,7 +256,7 @@ class FalsePositiveTriageEngine:
 
         biometric_trusted = trusted_signal or (face_match_bonus >= 0.9)
         raw_cred = time_decay_weight * (feasibility_component + source_component + corroboration_component + specificity_component + attr_bonus)
-        credibility_score = round(max(0.0, min(100.0, raw_cred - 0.50 * fp_risk_score)), 2)
+        credibility_score = round(max(0.0, min(100.0, raw_cred - 0.50 * fp_risk_score + rep_cred_adj + calibrated_delta)), 2)
 
         # Hard Physics / Fraud Quarantine Gate -> Triage Status Assignment
         if lkp_impossible:
@@ -294,3 +319,19 @@ class FalsePositiveTriageEngine:
             "distance_km": round(dist_lkp_km, 2),
             "reason": reason,
         }
+
+
+def compute_adaptive_eps_km(base_eps_km: float = 0.6, mobility_profile: str = "STANDARD", tip_count: int = 0) -> float:
+    """
+    Adapts spatio-temporal DBSCAN neighborhood radius by subject mobility profile
+    and tip density so dense urban sightings avoid over-merging while sparse trails
+    still cluster across highway exits.
+    """
+    profile_mult = {
+        "ELDERLY": 0.75,
+        "CHILD_ON_FOOT": 0.85,
+        "STANDARD": 1.0,
+        "VEHICULAR_SUSPECT": 1.75,
+    }.get((mobility_profile or "STANDARD").upper(), 1.0)
+    density_mult = 0.85 if tip_count >= 15 else (1.15 if tip_count <= 3 else 1.0)
+    return round(max(0.25, min(2.5, float(base_eps_km) * profile_mult * density_mult)), 3)

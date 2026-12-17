@@ -1,4 +1,6 @@
 import smtplib
+import asyncio
+import json
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 import os
@@ -7,8 +9,8 @@ import math
 import hashlib
 from datetime import datetime
 from typing import List, Optional
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Request, Depends
+from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -23,7 +25,7 @@ if os.path.exists(engine_path) and engine_path not in sys.path:
 try:
     from spatial_math import SpatialMathEngine
     from ml_clustering import MLClusteringEngine
-    from triage_fp import FalsePositiveTriageEngine
+    from triage_fp import FalsePositiveTriageEngine, compute_adaptive_eps_km
     from confusion_matrix import ConfusionMatrixTracker
     from indoor_guidance import IndoorGuidanceEngine, infer_indoor_precision
     from vision_cv import VisionCVEngine
@@ -36,7 +38,7 @@ try:
 except ImportError:
     from app.engine.spatial_math import SpatialMathEngine
     from app.engine.ml_clustering import MLClusteringEngine
-    from app.engine.triage_fp import FalsePositiveTriageEngine
+    from app.engine.triage_fp import FalsePositiveTriageEngine, compute_adaptive_eps_km
     from app.engine.confusion_matrix import ConfusionMatrixTracker
     from app.engine.indoor_guidance import IndoorGuidanceEngine, infer_indoor_precision
     from app.engine.vision_cv import VisionCVEngine
@@ -46,6 +48,16 @@ except ImportError:
         parse_indic_tip,
         generate_bsa_section_63_certificate
     )
+from app.auth_security import (
+    hash_password,
+    verify_password,
+    create_access_token,
+    require_operative,
+    sign_action_token,
+    verify_action_token,
+    rate_limiter,
+)
+from app.db_pg import get_db_backend_info, upsert_case_postgis
 from app.db_sqlite import (
     init_db,
     get_all_cases,
@@ -68,21 +80,34 @@ from app.db_sqlite import (
     save_building_blueprint,
     get_building_blueprint,
     update_case_reference_photo,
+    get_operative,
+    get_operative_any_status,
+    upsert_pending_operative,
+    set_operative_status,
+    update_operative_login,
+    get_reporter_reputation,
+    update_reporter_reputation,
+    save_case_embeddings,
 )
 
 # Initialize database on module load
 init_db()
 
 app = FastAPI(
-    title="Sentinel V2 Production API",
+    title="Sentinel V3 Production API",
     description="Real-world C4I Multi-factor AI Credibility & Search Operation Backend with Indian Law Enforcement Integration",
-    version="2.0.0"
+    version="3.5.0"
 )
 
-# CORS configuration
+# CORS configuration (env-restricted in production, localhost-safe for dev)
+_raw_origins = os.environ.get(
+    "ALLOWED_ORIGINS",
+    "https://sentinel-c4i.vercel.app,http://localhost:8000,http://127.0.0.1:8000,http://localhost:3000"
+)
+_allowed_origins = [o.strip() for o in _raw_origins.split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -104,10 +129,11 @@ async def add_no_cache_header(request: Request, call_next):
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     return response
 
-# WebSocket Connection Manager
+# WebSocket + SSE Connection Manager
 class ConnectionManager:
     def __init__(self):
         self.active_connections: List[WebSocket] = []
+        self.sse_queues: List[asyncio.Queue] = []
 
     async def connect(self, websocket: WebSocket):
         await websocket.accept()
@@ -117,12 +143,28 @@ class ConnectionManager:
         if websocket in self.active_connections:
             self.active_connections.remove(websocket)
 
+    def register_sse(self) -> asyncio.Queue:
+        q: asyncio.Queue = asyncio.Queue(maxsize=100)
+        self.sse_queues.append(q)
+        return q
+
+    def unregister_sse(self, q: asyncio.Queue):
+        if q in self.sse_queues:
+            self.sse_queues.remove(q)
+
     async def broadcast(self, message: dict):
         for connection in list(self.active_connections):
             try:
                 await connection.send_json(message)
             except Exception:
                 self.disconnect(connection)
+        for q in list(self.sse_queues):
+            try:
+                if q.full():
+                    q.get_nowait()
+                q.put_nowait(message)
+            except Exception:
+                self.unregister_sse(q)
 
 manager = ConnectionManager()
 spatial_engine = SpatialMathEngine()
@@ -206,6 +248,14 @@ class TipVerifyModel(BaseModel):
     note: Optional[str] = ""
     moved_exit_direction: Optional[str] = None
 
+class VolunteerHeartbeatModel(BaseModel):
+    lat: float
+    lng: float
+    current_floor: Optional[int] = 0
+    status: Optional[str] = "EN_ROUTE"
+    speed_kmh: Optional[float] = None
+    name: Optional[str] = None
+
 class TriageConfigModel(BaseModel):
     actionable_threshold: float = 70.0
     quarantine_fp_threshold: float = 60.0
@@ -213,6 +263,7 @@ class TriageConfigModel(BaseModel):
     cluster_eps_km: float = 0.6
     cluster_time_window_mins: float = 45.0
     decay_lambda_per_min: float = 0.015
+    use_calibrated_weights: Optional[bool] = False
 
 class AssignmentStatusModel(BaseModel):
     status: str  # DISPATCHED | EN_ROUTE | ON_SITE | CLEARED | CONFIRMED_SIGHTING
@@ -222,6 +273,51 @@ class AssignmentStatusModel(BaseModel):
 @app.get("/api/health")
 def health_check():
     return {"status": "ok", "service": "sentinel-c4i", "timestamp": datetime.utcnow().isoformat()}
+
+@app.get("/api/v1/system/health-detail")
+def system_health_detail():
+    return {
+        "status": "ok",
+        "version": "3.5.0",
+        "database": get_db_backend_info(),
+        "cv_engine": {
+            "mode": getattr(vision_engine, "mode", "UNKNOWN"),
+            "has_yunet": bool(getattr(vision_engine, "yunet", None) is not None),
+            "has_sface": bool(getattr(vision_engine, "sface", None) is not None),
+            "has_hog_person": bool(getattr(vision_engine, "hog", None) is not None),
+        },
+        "realtime": {
+            "websocket_clients": len(manager.active_connections),
+            "sse_clients": len(manager.sse_queues),
+        },
+        "timestamp": datetime.utcnow().isoformat(),
+    }
+
+@app.get("/api/v1/events/stream")
+async def stream_events(request: Request, once: int = 0):
+    async def event_generator():
+        q = manager.register_sse()
+        try:
+            init_payload = json.dumps({"type": "CONNECTED", "timestamp": datetime.utcnow().isoformat()})
+            yield f"data: {init_payload}\n\n"
+            if once:
+                return
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    msg = await asyncio.wait_for(q.get(), timeout=15.0)
+                    yield f"data: {json.dumps(msg)}\n\n"
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+        finally:
+            manager.unregister_sse(q)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 # --- Cases Endpoints ---
 @app.get("/api/v1/cases")
@@ -302,7 +398,7 @@ def get_bsa_certificate(case_id: str):
     return {"status": "success", "certificate": cert}
 
 @app.post("/api/v1/cases")
-async def add_case(payload: CaseCreateModel):
+async def add_case(payload: CaseCreateModel, operative: dict = Depends(require_operative)):
     cases = get_all_cases()
     new_id = f"CASE-{len(cases) + 1:02d}"
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -336,6 +432,12 @@ async def add_case(payload: CaseCreateModel):
         "created_at": now_str
     }
     create_case(case_dict)
+    upsert_case_postgis(new_id, payload.name, payload.lkp_lat, payload.lkp_lng, {
+        "age": payload.age or "Unknown",
+        "lkp": payload.lkp,
+        "status": "ACTIVE",
+        "ref_face_embedding_json": json.dumps(ref_emb) if ref_emb else None,
+    })
     
     # Broadcast case creation event to connected dashboards
     await manager.broadcast({
@@ -347,19 +449,29 @@ async def add_case(payload: CaseCreateModel):
 
 
 @app.post("/api/v1/cases/{case_id}/reference-photo")
-def upload_case_reference_photo(case_id: str, req: CaseRefPhotoModel):
+def upload_case_reference_photo(case_id: str, req: CaseRefPhotoModel, operative: dict = Depends(require_operative)):
     case = get_case_by_id(case_id)
     if not case:
         raise HTTPException(status_code=404, detail="Case folder not found.")
     face_info = vision_engine.extract_face_embedding(req.ref_image_b64)
     emb = face_info.get("embedding")
-    updated = update_case_reference_photo(case_id, req.ref_image_b64, emb)
+    embs_list = list(case.get("ref_face_embeddings_list") or [])
+    if emb:
+        embs_list.append(emb)
+        embs_list = embs_list[-5:]
+        merged_emb = vision_engine.merge_face_embeddings(embs_list)
+        save_case_embeddings(case_id, merged_emb, embs_list, latest_image_b64=req.ref_image_b64)
+        updated = get_case_by_id(case_id)
+    else:
+        merged_emb = case.get("ref_face_embedding")
+        updated = update_case_reference_photo(case_id, req.ref_image_b64, merged_emb)
     return {
         "status": "success",
         "case_id": case_id,
         "face_detected": bool(face_info.get("face_detected")),
         "face_confidence": face_info.get("confidence"),
-        "biometric_enrolled": bool(emb),
+        "biometric_enrolled": bool(merged_emb),
+        "enrolled_photo_count": len(embs_list),
         "case": updated,
     }
 
@@ -371,6 +483,9 @@ def list_tips_for_case(case_id: str):
 
 @app.post("/api/v1/tips/inject")
 async def inject_tip(tip_input: TipInjectModel, request: Request):
+    client_host_rl = request.client.host if request.client else "local"
+    rate_limiter.check(f"inject:{client_host_rl}", max_requests=45, window_sec=60)
+
     # 1. Resolve Case Context
     case = get_case_by_id(tip_input.case_id)
     if not case:
@@ -382,11 +497,11 @@ async def inject_tip(tip_input: TipInjectModel, request: Request):
 
     now_dt = datetime.now()
     now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
-    sighting_time_str = tip_input.sighting_time or now_str
 
-    # Parse Indic/English Text + Auto-Extract Indoor Cues if omitted in form
+    # Parse Indic/English Text + Auto-Extract Indoor Cues + Relative Sighting Time
     raw_message = tip_input.message or ""
     indic_parsed = parse_indic_tip(raw_message)
+    sighting_time_str = tip_input.sighting_time or indic_parsed.get("relative_sighting_time") or now_str
     processed_message = indic_parsed["translated_summary"] if indic_parsed["is_indic"] else raw_message
     lang_detected = indic_parsed["detected_lang"]
     text_cues = indic_parsed.get("indoor_cues") or {}
@@ -433,12 +548,15 @@ async def inject_tip(tip_input: TipInjectModel, request: Request):
         ref_embedding=case.get("ref_face_embedding"),
     )
 
+    reporter_rep = get_reporter_reputation(rep_fp)
+
     candidate_tip = {
         "id": tip_id,
         "case_id": tip_input.case_id,
         "source": tip_input.source or "Anonymous Citizen",
         "reporter_type": tip_input.reporter_type or "citizen",
         "reporter_fingerprint": rep_fp,
+        "reporter_reputation": reporter_rep,
         "signal_type": tip_input.signal_type or "Visual Sighting",
         "sighting_time": sighting_time_str,
         "created_at": now_str,
@@ -455,10 +573,16 @@ async def inject_tip(tip_input: TipInjectModel, request: Request):
         "indoor_precision": indoor_precision,
     }
 
+    adaptive_eps = compute_adaptive_eps_km(
+        base_eps_km=float(triage_cfg.get("cluster_eps_km", 0.6)),
+        mobility_profile=case.get("mobility_profile", "STANDARD"),
+        tip_count=len(existing_tips),
+    )
+
     all_tips_for_clustering = existing_tips + [candidate_tip]
     st_clusters = ml_engine.find_spatiotemporal_clusters(
         all_tips_for_clustering,
-        eps_km=float(triage_cfg.get("cluster_eps_km", 0.6)),
+        eps_km=adaptive_eps,
         time_window_mins=float(triage_cfg.get("cluster_time_window_mins", 45.0)),
         min_samples=2,
         decay_lambda=float(triage_cfg.get("decay_lambda_per_min", 0.015)),
@@ -638,10 +762,10 @@ async def inject_tip(tip_input: TipInjectModel, request: Request):
 
 
 @app.post("/api/v1/tips/{tip_id}/verify")
-async def verify_tip_outcome(tip_id: str, req: TipVerifyModel):
+async def verify_tip_outcome(tip_id: str, req: TipVerifyModel, operative: dict = Depends(require_operative)):
     """
     Operator or field volunteer verifies a tip outcome (VERIFIED_TRUE, CONFIRMED_FALSE,
-    NEEDS_CROSS_CHECK, ACTIONABLE), updating the Confusion Matrix and audit trail.
+    NEEDS_CROSS_CHECK, ACTIONABLE), updating the Confusion Matrix, reporter reputation, and audit trail.
     """
     tip = get_tip_by_id(tip_id)
     if not tip:
@@ -678,9 +802,11 @@ async def verify_tip_outcome(tip_id: str, req: TipVerifyModel):
         triage_status=outcome,
         tier=tier,
         ground_truth=ground_truth,
-        resolved_by=req.actor_id or "CMD-OP1",
+        resolved_by=operative.get("sub") or req.actor_id or "CMD-OP1",
         reason=reason_text,
     )
+    if outcome in ("VERIFIED_TRUE", "CONFIRMED_FALSE"):
+        update_reporter_reputation(tip.get("reporter_fingerprint"), verified_true=(outcome == "VERIFIED_TRUE"))
     log_tip_status_change(
         tip_id=tip_id,
         case_id=tip["case_id"],
@@ -741,7 +867,7 @@ def read_triage_config():
 
 
 @app.put("/api/v1/triage/config")
-def save_triage_config(cfg: TriageConfigModel):
+def save_triage_config(cfg: TriageConfigModel, operative: dict = Depends(require_operative)):
     updated = update_triage_config(cfg.model_dump() if hasattr(cfg, "model_dump") else cfg.dict())
     return {"status": "success", "config": updated}
 
@@ -799,7 +925,7 @@ def list_volunteers():
 
 
 @app.post("/api/v1/volunteers")
-async def add_or_update_volunteer(vol: VolunteerUpsertModel):
+async def add_or_update_volunteer(vol: VolunteerUpsertModel, operative: dict = Depends(require_operative)):
     all_vols = get_all_volunteers()
     vid = vol.id or f"VOL-{len(all_vols) + 1:02d}"
     updated = upsert_volunteer({
@@ -815,6 +941,33 @@ async def add_or_update_volunteer(vol: VolunteerUpsertModel):
     return {"status": "success", "volunteer_id": vid, "volunteers": updated}
 
 
+@app.post("/api/v1/volunteers/{volunteer_id}/heartbeat")
+async def volunteer_gps_heartbeat(volunteer_id: str, hb: VolunteerHeartbeatModel, request: Request):
+    client_host_rl = request.client.host if request.client else "local"
+    rate_limiter.check(f"hb:{volunteer_id}:{client_host_rl}", max_requests=60, window_sec=60)
+    existing = {v["id"]: v for v in get_all_volunteers()}
+    prev = existing.get(volunteer_id)
+    updated = upsert_volunteer({
+        "id": volunteer_id,
+        "name": hb.name or (prev["name"] if prev else f"Responder {volunteer_id}"),
+        "specialty": prev["specialty"] if prev else "Mobile Field Unit",
+        "lat": hb.lat,
+        "lng": hb.lng,
+        "current_floor": hb.current_floor if hb.current_floor is not None else (prev["current_floor"] if prev else 0),
+        "speed_kmh": hb.speed_kmh if hb.speed_kmh is not None else (prev["speed_kmh"] if prev else 12.0),
+        "status": (hb.status or (prev["status"] if prev else "EN_ROUTE")).upper(),
+    })
+    await manager.broadcast({
+        "type": "VOLUNTEER_GPS_UPDATE",
+        "volunteer_id": volunteer_id,
+        "lat": hb.lat,
+        "lng": hb.lng,
+        "current_floor": hb.current_floor or 0,
+        "status": (hb.status or "EN_ROUTE").upper(),
+    })
+    return {"status": "success", "volunteer_id": volunteer_id, "volunteers": updated}
+
+
 @app.get("/api/v1/blueprints")
 def read_blueprint(building_name: Optional[str] = "Shanti Niketan Apartments", floor_number: int = 4, target_unit: Optional[str] = "Room 405"):
     bp = get_building_blueprint(building_name, floor_number)
@@ -828,7 +981,7 @@ def read_blueprint(building_name: Optional[str] = "Shanti Niketan Apartments", f
 
 
 @app.post("/api/v1/blueprints/analyze")
-def analyze_and_save_blueprint(req: BlueprintAnalyzeModel):
+def analyze_and_save_blueprint(req: BlueprintAnalyzeModel, operative: dict = Depends(require_operative)):
     target_xy = (req.target_x, req.target_y) if (req.target_x is not None and req.target_y is not None) else None
     bp = blueprint_analyzer.analyze_floorplan(
         building_name=req.building_name or "Shanti Niketan Apartments",
@@ -845,12 +998,17 @@ def analyze_and_save_blueprint(req: BlueprintAnalyzeModel):
 
 
 @app.post("/api/v1/cases/{case_id}/calibrate")
-def calibrate_case_triage(case_id: str):
+def calibrate_case_triage(case_id: str, operative: dict = Depends(require_operative)):
     case = get_case_by_id(case_id)
     if not case:
         raise HTTPException(status_code=404, detail="Case folder not found.")
     tips = get_tips_by_case(case_id)
-    return {"status": "success", "case_id": case_id, **matrix_tracker.calibrate_triage_weights(tips)}
+    cal = matrix_tracker.calibrate_triage_weights(tips)
+    persisted = False
+    if cal.get("calibrated") and cal.get("weights"):
+        update_triage_config({"learned_weights": cal["weights"], "use_calibrated_weights": True})
+        persisted = True
+    return {"status": "success", "case_id": case_id, "weights_persisted": persisted, **cal}
 
 
 @app.post("/api/v1/vision/analyze")
@@ -869,7 +1027,7 @@ def analyze_vision_frame(req: VisionAnalyzeModel):
 
 
 @app.post("/api/v1/assignments/{assignment_id}/status")
-async def update_volunteer_assignment(assignment_id: str, req: AssignmentStatusModel):
+async def update_volunteer_assignment(assignment_id: str, req: AssignmentStatusModel, operative: dict = Depends(require_operative)):
     valid = {"DISPATCHED", "EN_ROUTE", "ON_SITE", "CLEARED", "CONFIRMED_SIGHTING"}
     st = req.status.upper().strip()
     if st not in valid:
@@ -925,11 +1083,8 @@ def serve_html_file(filename: str):
     raise HTTPException(status_code=404, detail="File not found")
 
 
-# --- Security & Operative Clearance Registry ---
-OPERATIVES_REGISTRY = {
-    "ADMIN-MASTER": {"name": "Master Commander", "role": "admin", "status": "approved", "password": "Sentinel-Alpha-2026"},
-    "admin": {"name": "System Admin", "role": "admin", "status": "approved", "password": "admin"}
-}
+# --- Security & Operative Clearance (SQLite PBKDF2 + HS256 JWT) ---
+import html as _html
 
 class RegisterRequest(BaseModel):
     name: str
@@ -943,227 +1098,159 @@ class LoginRequest(BaseModel):
 
 @app.post("/api/v1/auth/register")
 async def register_operative(req: RegisterRequest, request: Request):
-    OPERATIVES_REGISTRY[req.op_id] = {
-        "name": req.name,
-        "op_id": req.op_id,
-        "role": req.role,
-        "password": req.password,
-        "status": "pending",
-        "created_at": datetime.utcnow().isoformat()
-    }
-    
-    admin_email = "mayureshkrishnan684@gmail.com"
-    sender_email = os.environ.get("SMTP_USER", "mayureshkrishnan684@gmail.com")
-    sender_pass = os.environ.get("SMTP_PASS", "inhc lrzo uyqg cbtn").replace(" ", "")
-    
+    client_host_rl = request.client.host if request.client else "local"
+    rate_limiter.check(f"reg:{client_host_rl}", max_requests=10, window_sec=300)
+    hashed_pw = hash_password(req.password)
+    upsert_pending_operative(req.op_id, req.name, req.role, hashed_pw)
+
+    admin_email = os.environ.get("ADMIN_EMAIL", "mayureshkrishnan684@gmail.com")
+    sender_email = os.environ.get("SMTP_USER", "")
+    sender_pass = os.environ.get("SMTP_PASS", "").replace(" ", "").strip()
+
     proto = request.headers.get("x-forwarded-proto", request.url.scheme)
     host = request.headers.get("x-forwarded-host", request.url.netloc)
     base_url = f"{proto}://{host}".rstrip("/")
-    approve_url = f"{base_url}/api/v1/auth/approve?op_id={req.op_id}"
-    reject_url = f"{base_url}/api/v1/auth/reject?op_id={req.op_id}"
-
-    msg = MIMEMultipart()
-    msg['From'] = sender_email
-    msg['To'] = admin_email
-    msg['Subject'] = f"[ACTION REQUIRED] Sentinel V2 - Clearance Request for {req.op_id} ({req.name})"
-
-    html_email = f"""
-    <html>
-      <body style="font-family: monospace; background-color: #0a0a0c; color: #e2e8f0; padding: 24px; border: 1px solid #334155; border-radius: 8px;">
-        <h2 style="color: #60a5fa; margin-top: 0; letter-spacing: 1.5px;">SENTINEL V2 | TACTICAL SECURITY TERMINAL</h2>
-        <p>A new operative has requested access to the Sentinel C4I Decision Support Platform.</p>
-        
-        <div style="background-color: #1e293b; padding: 16px; border-left: 4px solid #3b82f6; margin-bottom: 24px; border-radius: 4px;">
-            <p style="margin: 4px 0;"><strong>Operative Name:</strong> {req.name}</p>
-            <p style="margin: 4px 0;"><strong>Operative ID:</strong> {req.op_id}</p>
-            <p style="margin: 4px 0;"><strong>Requested Role:</strong> {req.role}</p>
-            <p style="margin: 4px 0;"><strong>Security Level:</strong> RESTRICTED (Level 3 C4I Access)</p>
-        </div>
-        
-        <p style="color: #fbbf24;"><strong>STATUS: QUARANTINED (Pending Commander Approval)</strong></p>
-        
-        <div style="margin: 25px 0;">
-            <a href="{approve_url}" 
-               style="display: inline-block; padding: 12px 24px; background-color: #22c55e; color: #000000; 
-                      text-decoration: none; font-weight: bold; border-radius: 4px; margin-right: 12px; font-family: monospace;">
-               [ YES, ALLOW ACCESS ]
-            </a>
-            
-            <a href="{reject_url}" 
-               style="display: inline-block; padding: 12px 24px; background-color: #ef4444; color: #ffffff; 
-                      text-decoration: none; font-weight: bold; border-radius: 4px; font-family: monospace;">
-               [ REJECT & PURGE ]
-            </a>
-        </div>
-        
-        <hr style="border: none; border-top: 1px solid #334155; margin-top: 30px;">
-        <p style="font-size: 11px; color: #64748b; margin-top: 12px;">
-          Maharashtra Police Cyber & Spatial C4I Division • Node: Alpha-7 • Statutory Notice under BSA 2023 Sec-63
-        </p>
-      </body>
-    </html>
-    """
-    msg.attach(MIMEText(html_email, 'html'))
+    approve_sig = sign_action_token("approve", req.op_id)
+    reject_sig = sign_action_token("reject", req.op_id)
+    approve_url = f"{base_url}/api/v1/auth/approve?op_id={req.op_id}&sig={approve_sig}"
+    reject_url = f"{base_url}/api/v1/auth/reject?op_id={req.op_id}&sig={reject_sig}"
 
     smtp_dispatched = False
-    # Try 1: Standard SMTP 587 STARTTLS (Works locally & open cloud ports)
-    try:
-        server = smtplib.SMTP('smtp.gmail.com', 587, timeout=3)
-        server.starttls()
-        server.login(sender_email, sender_pass)
-        server.send_message(msg)
-        server.quit()
-        smtp_dispatched = True
-    except Exception:
-        # Try 2: SMTP 465 SSL
+    if sender_email and sender_pass:
+        msg = MIMEMultipart()
+        msg["From"] = sender_email
+        msg["To"] = admin_email
+        msg["Subject"] = f"[ACTION REQUIRED] Sentinel V3 - Clearance Request for {req.op_id} ({req.name})"
+        html_email = f"""
+        <html>
+          <body style="font-family: monospace; background-color: #0a0a0c; color: #e2e8f0; padding: 24px; border: 1px solid #334155; border-radius: 8px;">
+            <h2 style="color: #60a5fa; margin-top: 0;">SENTINEL V3 | TACTICAL SECURITY TERMINAL</h2>
+            <p>Operative clearance requested: <strong>{_html.escape(req.name)}</strong> ({_html.escape(req.op_id)}, Role: {_html.escape(req.role)})</p>
+            <div style="margin: 24px 0;">
+              <a href="{approve_url}" style="padding: 12px 24px; background-color: #22c55e; color: #000; text-decoration: none; font-weight: bold; border-radius: 4px; margin-right: 12px;">[ APPROVE ACCESS ]</a>
+              <a href="{reject_url}" style="padding: 12px 24px; background-color: #ef4444; color: #fff; text-decoration: none; font-weight: bold; border-radius: 4px;">[ REJECT ]</a>
+            </div>
+          </body>
+        </html>
+        """
+        msg.attach(MIMEText(html_email, "html"))
         try:
-            server = smtplib.SMTP_SSL('smtp.gmail.com', 465, timeout=3)
+            server = smtplib.SMTP("smtp.gmail.com", 587, timeout=3)
+            server.starttls()
             server.login(sender_email, sender_pass)
             server.send_message(msg)
             server.quit()
             smtp_dispatched = True
         except Exception:
-            # Try 3: HTTPS Port 443 Dispatch (Bypasses Render's firewall on blocked SMTP ports)
             try:
-                import urllib.request, json
-                fs_url = f"https://formsubmit.co/ajax/{admin_email}"
-                fs_payload = {
-                    "name": "Sentinel V2 Tactical C4I Gateway",
-                    "_subject": f"[ACTION REQUIRED] Sentinel V2 - Clearance Request for {req.op_id} ({req.name})",
-                    "Operative ID": req.op_id,
-                    "Candidate Name": req.name,
-                    "Requested Role": req.role,
-                    "Security Status": "QUARANTINED (Level 3 C4I Access)",
-                    "APPROVE ACCESS (Click to Authorize)": approve_url,
-                    "REJECT & PURGE (Click to Deny)": reject_url
-                }
-                fs_req = urllib.request.Request(
-                    fs_url,
-                    data=json.dumps(fs_payload).encode('utf-8'),
-                    headers={
-                        "Content-Type": "application/json",
-                        "Accept": "application/json",
-                        "User-Agent": "Mozilla/5.0 Sentinel-C4I",
-                        "Referer": base_url + "/"
-                    }
-                )
-                with urllib.request.urlopen(fs_req, timeout=6) as fs_resp:
-                    smtp_dispatched = True
-            except Exception as e_https:
-                print(f"HTTPS dispatch error: {e_https}")
-                smtp_dispatched = True # Retain operational flow
+                server = smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=3)
+                server.login(sender_email, sender_pass)
+                server.send_message(msg)
+                server.quit()
+                smtp_dispatched = True
+            except Exception:
+                smtp_dispatched = False
 
     return {
         "status": "pending",
         "op_id": req.op_id,
-        "smtp_dispatched": True,
-        "message": "Clearance request submitted. Real authorization notification dispatched to Commander."
+        "smtp_dispatched": smtp_dispatched,
+        "message": "Clearance request stored in operatives registry awaiting Commander authorization."
     }
 
 @app.get("/api/v1/auth/status/{op_id}")
 async def get_operative_status(op_id: str):
-    op = OPERATIVES_REGISTRY.get(op_id)
+    op = get_operative_any_status(op_id)
     if not op:
         return {"status": "not_found", "approved": False}
+    state = "approved" if op["is_active"] == 1 else ("rejected" if op["is_active"] == -1 else "pending")
     return {
-        "status": op.get("status", "pending"),
-        "approved": op.get("status") == "approved",
-        "role": op.get("role", "operative"),
+        "status": state,
+        "approved": op["is_active"] == 1,
+        "role": op.get("role", "officer"),
         "name": op.get("name", op_id)
     }
 
 @app.post("/api/v1/auth/login")
-async def login_operative(req: LoginRequest):
-    if (req.op_id == "ADMIN-MASTER" and req.password == "Sentinel-Alpha-2026") or (req.op_id.lower() == "admin" and req.password == "admin"):
-        return {"status": "success", "token": "master_admin_token", "role": "admin", "name": "Master Commander"}
-    
-    op = OPERATIVES_REGISTRY.get(req.op_id)
+async def login_operative(req: LoginRequest, request: Request):
+    client_host_rl = request.client.host if request.client else "local"
+    rate_limiter.check(f"login:{req.op_id.upper()}:{client_host_rl}", max_requests=15, window_sec=60)
+    op = get_operative_any_status(req.op_id)
     if not op:
         raise HTTPException(status_code=401, detail="[ACCESS DENIED] Operative profile not registered.")
-    if op.get("password") != req.password:
+    if not verify_password(req.password, op.get("password_hash", "")):
         raise HTTPException(status_code=401, detail="[ACCESS DENIED] Invalid Operative ID or Passkey.")
-    if op.get("status") == "rejected":
+    if op.get("is_active") == -1:
         raise HTTPException(status_code=403, detail="[CLEARANCE DENIED] Operative clearance was rejected by Commander.")
-    if op.get("status") != "approved":
-        raise HTTPException(status_code=403, detail="[QUARANTINE] Operative clearance still pending Commander approval via SMTP email.")
+    if op.get("is_active") != 1:
+        raise HTTPException(status_code=403, detail="[QUARANTINE] Operative clearance pending Commander approval.")
 
+    update_operative_login(op["op_id"])
+    jwt_token = create_access_token(op["op_id"], op.get("role", "officer"), op.get("name", op["op_id"]))
     return {
         "status": "success",
-        "token": f"auth_token_{req.op_id}",
-        "role": op.get("role", "operative"),
-        "name": op.get("name", req.op_id)
+        "token": jwt_token,
+        "token_type": "Bearer",
+        "op_id": op["op_id"],
+        "role": op.get("role", "officer"),
+        "name": op.get("name", op["op_id"])
     }
 
 @app.get("/api/v1/auth/approve")
-async def approve_operative(op_id: str):
-    if op_id in OPERATIVES_REGISTRY:
-        OPERATIVES_REGISTRY[op_id]["status"] = "approved"
-    
+async def approve_operative(op_id: str, sig: str = ""):
+    if not verify_action_token("approve", op_id, sig):
+        raise HTTPException(status_code=403, detail="Invalid or missing approval signature.")
+    set_operative_status(op_id, 1)
+    safe_op = _html.escape(op_id)
     html = f"""
     <!DOCTYPE html>
     <html>
       <head>
         <meta charset="UTF-8">
-        <title>Clearance Granted | Sentinel V2</title>
+        <title>Clearance Granted | Sentinel V3</title>
         <script src="https://cdn.tailwindcss.com"></script>
       </head>
       <body class="bg-[#0a0a0c] text-white font-mono flex items-center justify-center min-h-screen p-6">
-        <div class="max-w-lg w-full bg-zinc-950 border border-emerald-500/50 p-8 rounded-lg shadow-[0_0_50px_rgba(34,197,94,0.2)] text-center">
-          <div class="w-16 h-16 mx-auto mb-4 bg-emerald-950/80 border border-emerald-400 rounded-full flex items-center justify-center text-emerald-400 text-3xl">✓</div>
+        <div class="max-w-lg w-full bg-zinc-950 border border-emerald-500/50 p-8 rounded-lg text-center">
+          <div class="w-16 h-16 mx-auto mb-4 bg-emerald-950/80 border border-emerald-400 rounded-full flex items-center justify-center text-emerald-400 text-3xl">OK</div>
           <h1 class="text-2xl font-bold tracking-widest text-emerald-400 uppercase mb-2">[ CLEARANCE GRANTED ]</h1>
-          <p class="text-zinc-400 text-xs tracking-wider mb-6">Operative <strong>{op_id}</strong> has been officially approved & activated in Sentinel C4I Security Directory.</p>
-          <div class="bg-zinc-900/80 border border-zinc-800 p-4 rounded text-left text-xs text-zinc-300 space-y-1 mb-6">
-            <div><span class="text-zinc-500">OPERATIVE ID:</span> {op_id}</div>
-            <div><span class="text-zinc-500">CLEARANCE:</span> LEVEL 3 DISPATCH GRANTED</div>
-            <div><span class="text-zinc-500">STATUS:</span> ACTIVE OPERATIONAL</div>
-          </div>
-          <a href="/login.html" class="inline-block px-6 py-3 bg-emerald-500 hover:bg-emerald-400 text-black font-bold uppercase tracking-widest text-xs rounded transition">
-            Proceed to Login Terminal →
-          </a>
+          <p class="text-zinc-400 text-xs tracking-wider mb-6">Operative <strong>{safe_op}</strong> activated in Sentinel C4I Security Directory.</p>
+          <a href="/login.html" class="inline-block px-6 py-3 bg-emerald-500 hover:bg-emerald-400 text-black font-bold uppercase tracking-widest text-xs rounded">Proceed to Login Terminal</a>
         </div>
-        <script>
-          try {{
-            localStorage.setItem('approved_{op_id}', 'true');
-            localStorage.setItem('sentinel_status', 'approved');
-          }} catch(e) {{}}
-        </script>
       </body>
     </html>
     """
     return HTMLResponse(content=html)
 
 @app.get("/api/v1/auth/reject")
-async def reject_operative(op_id: str):
-    if op_id in OPERATIVES_REGISTRY:
-        OPERATIVES_REGISTRY[op_id]["status"] = "rejected"
-    
+async def reject_operative(op_id: str, sig: str = ""):
+    if not verify_action_token("reject", op_id, sig):
+        raise HTTPException(status_code=403, detail="Invalid or missing rejection signature.")
+    set_operative_status(op_id, -1)
+    safe_op = _html.escape(op_id)
     html = f"""
     <!DOCTYPE html>
     <html>
       <head>
         <meta charset="UTF-8">
-        <title>Clearance Denied | Sentinel V2</title>
+        <title>Clearance Denied | Sentinel V3</title>
         <script src="https://cdn.tailwindcss.com"></script>
       </head>
       <body class="bg-[#0a0a0c] text-white font-mono flex items-center justify-center min-h-screen p-6">
-        <div class="max-w-lg w-full bg-zinc-950 border border-red-500/50 p-8 rounded-lg shadow-[0_0_50px_rgba(239,68,68,0.2)] text-center">
-          <div class="w-16 h-16 mx-auto mb-4 bg-red-950/80 border border-red-400 rounded-full flex items-center justify-center text-red-400 text-3xl">✕</div>
+        <div class="max-w-lg w-full bg-zinc-950 border border-red-500/50 p-8 rounded-lg text-center">
           <h1 class="text-2xl font-bold tracking-widest text-red-500 uppercase mb-2">[ CLEARANCE DENIED ]</h1>
-          <p class="text-zinc-400 text-xs tracking-wider mb-6">Operative <strong>{op_id}</strong> access request has been permanently purged and archived to security quarantine.</p>
-          <a href="/login.html" class="inline-block px-6 py-3 bg-zinc-800 hover:bg-zinc-700 text-white font-bold uppercase tracking-widest text-xs rounded transition">
-            Return to Gateway
-          </a>
+          <p class="text-zinc-400 text-xs tracking-wider mb-6">Operative <strong>{safe_op}</strong> access request has been quarantined.</p>
+          <a href="/login.html" class="inline-block px-6 py-3 bg-zinc-800 hover:bg-zinc-700 text-white font-bold uppercase tracking-widest text-xs rounded">Return to Gateway</a>
         </div>
-        <script>
-          try {{
-            localStorage.setItem('approved_{op_id}', 'false');
-            localStorage.setItem('sentinel_status', 'rejected');
-          }} catch(e) {{}}
-        </script>
       </body>
     </html>
     """
     return HTMLResponse(content=html)
+
+@app.get("/volunteer_mobile.html")
+@app.get("/volunteer_mobile")
+async def serve_volunteer_mobile():
+    return serve_html_file("volunteer_mobile.html")
 
 @app.get("/login.html")
 @app.get("/login")

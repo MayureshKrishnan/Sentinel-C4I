@@ -138,6 +138,31 @@ def init_db():
         cluster_eps_km REAL DEFAULT 0.6,
         cluster_time_window_mins REAL DEFAULT 45.0,
         decay_lambda_per_min REAL DEFAULT 0.015,
+        use_calibrated_weights INTEGER DEFAULT 0,
+        learned_weights_json TEXT,
+        updated_at TEXT
+    )
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS operatives (
+        op_id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'officer',
+        password_hash TEXT NOT NULL,
+        is_active INTEGER DEFAULT 1,
+        created_at TEXT,
+        last_login_at TEXT
+    )
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS reporter_reputation (
+        reporter_hash TEXT PRIMARY KEY,
+        total_verified INTEGER DEFAULT 0,
+        verified_true_count INTEGER DEFAULT 0,
+        confirmed_false_count INTEGER DEFAULT 0,
+        reputation_score REAL DEFAULT 50.0,
         updated_at TEXT
     )
     """)
@@ -218,7 +243,12 @@ def init_db():
         "bns_section": "TEXT DEFAULT 'BNS Section 137(2) [Kidnapping of Minor]'",
         "mobility_profile": "TEXT DEFAULT 'STANDARD'",
         "ref_image_b64": "TEXT",
-        "ref_face_embedding_json": "TEXT"
+        "ref_face_embedding_json": "TEXT",
+        "ref_face_embeddings_list_json": "TEXT"
+    })
+    _ensure_columns(cursor, "triage_config", {
+        "use_calibrated_weights": "INTEGER DEFAULT 0",
+        "learned_weights_json": "TEXT"
     })
 
     _ensure_columns(cursor, "tips", {
@@ -250,8 +280,26 @@ def init_db():
 
     conn.commit()
 
-    # Pre-seed field volunteers if empty
+    # Pre-seed default operatives (PBKDF2-SHA256 hashed) if empty
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    cursor.execute("SELECT COUNT(*) as cnt FROM operatives")
+    if cursor.fetchone()["cnt"] == 0:
+        try:
+            from app.auth_security import hash_password
+        except ImportError:
+            from auth_security import hash_password
+        default_ops = [
+            ("ADMIN-MASTER", "Supreme Command Authority", "admin", os.environ.get("SEED_ADMIN_PASSWORD", "Sentinel-Alpha-2026")),
+            ("CMD-01", "Senior Inspector Vikram", "commander", os.environ.get("SEED_CMD_PASSWORD", "sentinel-cmd-2026")),
+            ("DSP-04", "Sub-Inspector Meera", "officer", os.environ.get("SEED_DSP_PASSWORD", "sentinel-dsp-2026")),
+        ]
+        for op_id, name, role, raw_pw in default_ops:
+            cursor.execute("""
+            INSERT INTO operatives (op_id, name, role, password_hash, is_active, created_at)
+            VALUES (?, ?, ?, ?, 1, ?)
+            """, (op_id, name, role, hash_password(raw_pw), now_str))
+
+    # Pre-seed field volunteers if empty
     cursor.execute("SELECT COUNT(*) as cnt FROM volunteers")
     if cursor.fetchone()["cnt"] == 0:
         cursor.execute("""
@@ -317,6 +365,14 @@ def _hydrate_case_row(row_dict: dict) -> dict:
             row_dict["ref_face_embedding"] = None
     else:
         row_dict["ref_face_embedding"] = None
+    raw_list = row_dict.get("ref_face_embeddings_list_json")
+    if isinstance(raw_list, str) and raw_list.strip():
+        try:
+            row_dict["ref_face_embeddings_list"] = json.loads(raw_list)
+        except Exception:
+            row_dict["ref_face_embeddings_list"] = []
+    else:
+        row_dict["ref_face_embeddings_list"] = [row_dict["ref_face_embedding"]] if row_dict["ref_face_embedding"] else []
     row_dict["has_biometric_ref"] = bool(row_dict["ref_face_embedding"])
     return row_dict
 
@@ -568,14 +624,27 @@ def get_triage_config():
             "require_distinct_corroboration": True,
             "cluster_eps_km": 0.6,
             "cluster_time_window_mins": 45.0,
-            "decay_lambda_per_min": 0.015
+            "decay_lambda_per_min": 0.015,
+            "use_calibrated_weights": False,
+            "learned_weights": None
         }
     d = dict(row)
     d["require_distinct_corroboration"] = bool(d.get("require_distinct_corroboration"))
+    d["use_calibrated_weights"] = bool(d.get("use_calibrated_weights", 0))
+    raw_w = d.get("learned_weights_json")
+    try:
+        d["learned_weights"] = json.loads(raw_w) if raw_w else None
+    except Exception:
+        d["learned_weights"] = None
     return d
 
 def update_triage_config(cfg: dict):
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    existing = get_triage_config()
+    use_cal = 1 if cfg.get("use_calibrated_weights", existing.get("use_calibrated_weights", False)) else 0
+    weights_obj = cfg.get("learned_weights", existing.get("learned_weights"))
+    weights_json = json.dumps(weights_obj) if weights_obj is not None else existing.get("learned_weights_json")
+
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute("""
@@ -586,15 +655,19 @@ def update_triage_config(cfg: dict):
         cluster_eps_km = ?,
         cluster_time_window_mins = ?,
         decay_lambda_per_min = ?,
+        use_calibrated_weights = ?,
+        learned_weights_json = ?,
         updated_at = ?
     WHERE id = 'DEFAULT'
     """, (
-        float(cfg.get("actionable_threshold", 70.0)),
-        float(cfg.get("quarantine_fp_threshold", 60.0)),
+        float(cfg.get("actionable_threshold", existing.get("actionable_threshold", 70.0))),
+        float(cfg.get("quarantine_fp_threshold", existing.get("quarantine_fp_threshold", 60.0))),
         1 if cfg.get("require_distinct_corroboration", True) else 0,
-        float(cfg.get("cluster_eps_km", 0.6)),
-        float(cfg.get("cluster_time_window_mins", 45.0)),
-        float(cfg.get("decay_lambda_per_min", 0.015)),
+        float(cfg.get("cluster_eps_km", existing.get("cluster_eps_km", 0.6))),
+        float(cfg.get("cluster_time_window_mins", existing.get("cluster_time_window_mins", 45.0))),
+        float(cfg.get("decay_lambda_per_min", existing.get("decay_lambda_per_min", 0.015))),
+        use_cal,
+        weights_json,
         now_str
     ))
     conn.commit()
@@ -701,3 +774,123 @@ def get_building_blueprint(building_name: Optional[str], floor_number: Optional[
         return json.loads(row["blueprint_json"])
     except Exception:
         return None
+
+
+def get_operative(op_id: str):
+    if not op_id:
+        return None
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM operatives WHERE UPPER(op_id) = UPPER(?) AND is_active = 1", (op_id.strip(),))
+    row = cursor.fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+def update_operative_login(op_id: str):
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("UPDATE operatives SET last_login_at = ? WHERE UPPER(op_id) = UPPER(?)", (now_str, op_id.strip()))
+    conn.commit()
+    conn.close()
+
+def get_reporter_reputation(reporter_hash: Optional[str]) -> Optional[dict]:
+    if not reporter_hash:
+        return None
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM reporter_reputation WHERE reporter_hash = ?", (reporter_hash,))
+    row = cursor.fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+def update_reporter_reputation(reporter_hash: Optional[str], verified_true: bool) -> Optional[dict]:
+    if not reporter_hash:
+        return None
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    existing = get_reporter_reputation(reporter_hash) or {
+        "total_verified": 0,
+        "verified_true_count": 0,
+        "confirmed_false_count": 0,
+        "reputation_score": 50.0,
+    }
+    total = int(existing["total_verified"]) + 1
+    t_cnt = int(existing["verified_true_count"]) + (1 if verified_true else 0)
+    f_cnt = int(existing["confirmed_false_count"]) + (0 if verified_true else 1)
+    # Bayesian-smoothed reputation centered at 50, ranging [10, 95]
+    prior_t, prior_n = 2.0, 4.0
+    rate = (t_cnt + prior_t) / (total + prior_n)
+    rep_score = round(max(10.0, min(95.0, rate * 100.0)), 1)
+
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("""
+    INSERT INTO reporter_reputation (reporter_hash, total_verified, verified_true_count, confirmed_false_count, reputation_score, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(reporter_hash) DO UPDATE SET
+        total_verified = excluded.total_verified,
+        verified_true_count = excluded.verified_true_count,
+        confirmed_false_count = excluded.confirmed_false_count,
+        reputation_score = excluded.reputation_score,
+        updated_at = excluded.updated_at
+    """, (reporter_hash, total, t_cnt, f_cnt, rep_score, now_str))
+    conn.commit()
+    conn.close()
+    return {
+        "reporter_hash": reporter_hash,
+        "total_verified": total,
+        "verified_true_count": t_cnt,
+        "confirmed_false_count": f_cnt,
+        "reputation_score": rep_score,
+    }
+
+def save_case_embeddings(case_id: str, avg_embedding: list, embeddings_list: list, latest_image_b64: Optional[str] = None):
+    conn = get_connection()
+    cursor = conn.cursor()
+    if latest_image_b64 is not None:
+        cursor.execute(
+            "UPDATE cases SET ref_image_b64 = ?, ref_face_embedding_json = ?, ref_face_embeddings_list_json = ? WHERE id = ?",
+            (latest_image_b64, json.dumps(avg_embedding), json.dumps(embeddings_list), case_id)
+        )
+    else:
+        cursor.execute(
+            "UPDATE cases SET ref_face_embedding_json = ?, ref_face_embeddings_list_json = ? WHERE id = ?",
+            (json.dumps(avg_embedding), json.dumps(embeddings_list), case_id)
+        )
+    conn.commit()
+    conn.close()
+
+
+def upsert_pending_operative(op_id: str, name: str, role: str, password_hash: str):
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    conn = get_connection()
+    cursor = conn.cursor()
+    # is_active: 0 = pending, 1 = approved, -1 = rejected
+    cursor.execute("""
+    INSERT INTO operatives (op_id, name, role, password_hash, is_active, created_at)
+    VALUES (?, ?, ?, ?, 0, ?)
+    ON CONFLICT(op_id) DO UPDATE SET
+        name = excluded.name,
+        role = excluded.role,
+        password_hash = excluded.password_hash,
+        is_active = 0
+    """, (op_id.strip(), name.strip(), role.strip(), password_hash, now_str))
+    conn.commit()
+    conn.close()
+
+def get_operative_any_status(op_id: str):
+    if not op_id:
+        return None
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM operatives WHERE UPPER(op_id) = UPPER(?)", (op_id.strip(),))
+    row = cursor.fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+def set_operative_status(op_id: str, is_active: int):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("UPDATE operatives SET is_active = ? WHERE UPPER(op_id) = UPPER(?)", (int(is_active), op_id.strip()))
+    conn.commit()
+    conn.close()

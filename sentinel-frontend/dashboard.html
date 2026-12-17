@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
   <script src="auth_check.js"></script>
+  <script src="/js/sentinel_common.js"></script>
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
@@ -206,21 +207,24 @@
           </div>
         </div>
 
-        <!-- Phase-II Hardware (Dec 2026 Standby) -->
+        <!-- Live Responder GPS & AI Solver Telemetry -->
         <div class="tech-panel p-3.5 flex flex-col justify-between">
           <div class="text-xs font-bold tracking-widest text-white uppercase flex items-center justify-between border-b border-zinc-800 pb-1.5">
-            <span>Phase-II Hardware Mesh</span>
-            <span class="text-[11px] text-amber-400 bg-amber-950/80 border border-amber-800 px-2 py-0.5 rounded font-mono font-bold">DEC 2026</span>
+            <span>Responder Mobile &amp; AI Nodes</span>
+            <span class="text-[10px] text-emerald-400 bg-emerald-950/80 border border-emerald-800 px-2 py-0.5 rounded font-mono font-bold">V3.5 ACTIVE</span>
           </div>
           <div class="font-mono text-xs text-zinc-300 space-y-1.5 py-2">
             <div class="flex justify-between items-center">
-              <span class="text-zinc-400">LoRa Mesh Radio:</span>
-              <span class="text-amber-400 font-bold bg-amber-950/60 px-2 py-0.5 rounded border border-amber-900/60 text-[11px]">STANDBY</span>
+              <span class="text-zinc-400">CV Engine:</span>
+              <span class="text-emerald-400 font-bold text-[11px]">YuNet + SFace ONNX + HOG</span>
             </div>
             <div class="flex justify-between items-center">
-              <span class="text-zinc-400">ESP32 Ingress Gateways:</span>
-              <span class="text-zinc-400 text-[11px]">Offline Integration</span>
+              <span class="text-zinc-400">Indoor / Dispatch:</span>
+              <span class="text-white text-[11px]">OpenCV A* + PuLP CBC</span>
             </div>
+            <a href="/volunteer_mobile.html" target="_blank" class="mt-1 block text-center py-1 bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-emerald-300 rounded text-[10px] font-bold uppercase tracking-wider transition">
+              Open Mobile Responder GPS Terminal &rarr;
+            </a>
           </div>
         </div>
 
@@ -273,6 +277,10 @@
             <label class="flex items-center justify-between text-zinc-400 cursor-pointer">
               <span>Require 2+ Distinct Sources</span>
               <input type="checkbox" id="cfgDistinctCheck" checked class="accent-emerald-400">
+            </label>
+            <label class="flex items-center justify-between text-zinc-400 cursor-pointer">
+              <span>Use ML Calibrated Weights</span>
+              <input type="checkbox" id="cfgCalibratedCheck" class="accent-emerald-400">
             </label>
             <div class="grid grid-cols-2 gap-1.5">
               <button onclick="saveTriageConfig()" class="py-1.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-600 text-white rounded text-[10px] font-bold uppercase tracking-wider transition">
@@ -604,7 +612,12 @@
           <span class="text-zinc-400">Upload Blueprint PNG/JPG (optional):</span>
           <input type="file" id="bpImageInput" accept="image/*" class="text-[10px] text-zinc-300">
         </div>
-        <span class="text-emerald-400">Click canvas to reposition Target</span>
+        <div class="flex items-center gap-2">
+          <button id="bpScaleBtn" onclick="toggleBpScaleMode()" class="px-2 py-1 bg-zinc-900 border border-zinc-700 hover:border-amber-400 text-amber-300 rounded text-[10px]">
+            2-Point Scale Calibrate
+          </button>
+          <span class="text-emerald-400">Click canvas to set Target</span>
+        </div>
       </div>
 
       <div class="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
@@ -1063,16 +1076,16 @@
           <span class="${statusColor} font-bold">[${displayScore}%] ${statusLabel}</span>
           <span class="text-[10px] text-zinc-400">FP:${fpRisk}%</span>
         </div>
-        <div class="text-xs text-white font-medium mt-1 leading-snug">${indicBadge}${tip.message || 'Sighting reported'}</div>
+        <div class="text-xs text-white font-medium mt-1 leading-snug">${indicBadge}${window.SentinelCommon.escapeHtml(tip.message || 'Sighting reported')}</div>
         ${indoorPill}
         ${cvMatchHtml}
         ${fpSignalsHtml}
         <div class="text-[10px] text-zinc-400 font-mono mt-1.5 flex justify-between">
-          <span>By: <strong class="text-zinc-200">${tip.source}</strong></span>
+          <span>By: <strong class="text-zinc-200">${window.SentinelCommon.escapeHtml(tip.source)}</strong></span>
           <span>Dist: <strong class="text-white">${tip.distance_km || '0'} km</strong></span>
         </div>
         <div class="flex items-center justify-between gap-1 mt-1.5">
-          <span class="text-[9px] text-zinc-300 font-mono bg-black/80 px-1.5 py-0.5 rounded border border-zinc-800 truncate" title="${tip.reason || ''}">${tip.reason || 'Evaluated'}</span>
+          <span class="text-[9px] text-zinc-300 font-mono bg-black/80 px-1.5 py-0.5 rounded border border-zinc-800 truncate" title="${window.SentinelCommon.escapeHtml(tip.reason || '')}">${window.SentinelCommon.escapeHtml(tip.reason || 'Evaluated')}</span>
           ${gtBadge}
         </div>
         ${verifyButtons}
@@ -1334,7 +1347,7 @@
         if (note && note.trim()) movedExit = note.trim();
       }
       try {
-        const res = await fetch(`${API_BASE}/tips/${tipId}/verify`, {
+        const res = await window.SentinelCommon.authFetch(`${API_BASE}/tips/${tipId}/verify`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -1378,6 +1391,8 @@
           document.getElementById('cfgActionableSlider').value = thr;
           document.getElementById('cfgThreshLabel').innerText = `${thr}%`;
           document.getElementById('cfgDistinctCheck').checked = !!data.config.require_distinct_corroboration;
+          const calChk = document.getElementById('cfgCalibratedCheck');
+          if (calChk) calChk.checked = !!data.config.use_calibrated_weights;
         }
 
         const tradeDiv = document.getElementById('cmTradeoffTable');
@@ -1395,8 +1410,10 @@
     async function saveTriageConfig() {
       const thresh = parseFloat(document.getElementById('cfgActionableSlider').value || "70");
       const reqDistinct = document.getElementById('cfgDistinctCheck').checked;
+      const useCalEl = document.getElementById('cfgCalibratedCheck');
+      const useCal = useCalEl ? useCalEl.checked : false;
       try {
-        await fetch(`${API_BASE}/triage/config`, {
+        await window.SentinelCommon.authFetch(`${API_BASE}/triage/config`, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -1405,7 +1422,8 @@
             require_distinct_corroboration: reqDistinct,
             cluster_eps_km: 0.6,
             cluster_time_window_mins: 45.0,
-            decay_lambda_per_min: 0.015
+            decay_lambda_per_min: 0.015,
+            use_calibrated_weights: useCal
           })
         });
         if (activeCaseId) fetchConfusionMatrix(activeCaseId);
@@ -1455,10 +1473,10 @@
         const asnHtml = asnList.map(a => `
           <div class="p-2 bg-zinc-900/70 border border-zinc-700 rounded flex flex-col gap-1">
             <div class="flex justify-between items-center">
-              <span class="text-white font-bold text-[11px]">${a.unit_label}</span>
-              <span class="text-[9px] px-1.5 py-0.5 rounded bg-black border border-zinc-600 text-zinc-300">${a.status || 'DISPATCHED'}</span>
+              <span class="text-white font-bold text-[11px]">${window.SentinelCommon.escapeHtml(a.unit_label)}</span>
+              <span class="text-[9px] px-1.5 py-0.5 rounded bg-black border border-zinc-600 text-zinc-300">${window.SentinelCommon.escapeHtml(a.status || 'DISPATCHED')}</span>
             </div>
-            <div class="text-zinc-300 text-[10px] leading-snug">${a.instructions}</div>
+            <div class="text-zinc-300 text-[10px] leading-snug">${window.SentinelCommon.escapeHtml(a.instructions)}</div>
             ${a.id ? `
             <div class="flex gap-1 pt-1">
               <button onclick="updateAssignmentStatus('${a.id}', 'ON_SITE')" class="px-2 py-0.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded text-[9px] border border-zinc-600">On Site</button>
@@ -1472,8 +1490,8 @@
           <div class="space-y-2.5">
             <div class="flex flex-wrap items-center justify-between gap-2 bg-black/80 p-2.5 rounded border border-zinc-700">
               <div>
-                <div class="text-white font-bold text-xs">🎯 ${primary.target_label}</div>
-                <div class="text-[10px] text-amber-300 font-bold mt-0.5">${primary.urgency_banner}</div>
+                <div class="text-white font-bold text-xs">🎯 ${window.SentinelCommon.escapeHtml(primary.target_label)}</div>
+                <div class="text-[10px] text-amber-300 font-bold mt-0.5">${window.SentinelCommon.escapeHtml(primary.urgency_banner)}</div>
                 <div class="text-[9px] text-zinc-400 mt-0.5">
                   Corridor: <strong class="text-zinc-200">${primary.corridor_distance_m || 25}m</strong> (${primary.distance_source || 'HEURISTIC'}) &bull; Solver: <strong class="text-emerald-400">${primary.optimization_solver || 'TEMPLATE'}</strong>
                 </div>
@@ -1515,12 +1533,39 @@
     }
     function closeBlueprintModal() { document.getElementById('blueprintModal').classList.add('hidden'); }
 
+    let bpScaleMode = false;
+    let bpScalePoints = [];
+    function toggleBpScaleMode() {
+      bpScaleMode = !bpScaleMode;
+      bpScalePoints = [];
+      const btn = document.getElementById('bpScaleBtn');
+      if (btn) btn.innerText = bpScaleMode ? 'Click 2 Points on Canvas...' : '2-Point Scale Calibrate';
+    }
+
     document.getElementById('blueprintCanvas').addEventListener('click', function(e) {
       const rect = this.getBoundingClientRect();
-      bpClickTargetXY = [
-        Math.max(0.02, Math.min(0.98, (e.clientX - rect.left) / rect.width)),
-        Math.max(0.02, Math.min(0.98, (e.clientY - rect.top) / rect.height))
-      ];
+      const nx = Math.max(0.02, Math.min(0.98, (e.clientX - rect.left) / rect.width));
+      const ny = Math.max(0.02, Math.min(0.98, (e.clientY - rect.top) / rect.height));
+      if (bpScaleMode) {
+        bpScalePoints.push([nx, ny]);
+        if (bpScalePoints.length === 2) {
+          const dx = bpScalePoints[1][0] - bpScalePoints[0][0];
+          const dy = (bpScalePoints[1][1] - bpScalePoints[0][1]) * 0.6;
+          const normDist = Math.hypot(dx, dy);
+          const knownM = parseFloat(window.prompt("Enter real-world distance between those 2 points in meters (e.g., 10):", "10") || "0");
+          if (normDist > 0.01 && knownM > 0) {
+            const estWidth = Math.max(8, Math.min(250, Math.round(knownM / normDist)));
+            document.getElementById('bpWidthM').value = estWidth;
+          }
+          bpScaleMode = false;
+          bpScalePoints = [];
+          const btn = document.getElementById('bpScaleBtn');
+          if (btn) btn.innerText = '2-Point Scale Calibrate';
+          runBlueprintAnalysis();
+        }
+        return;
+      }
+      bpClickTargetXY = [nx, ny];
       runBlueprintAnalysis();
     });
 
@@ -1546,7 +1591,7 @@
         image_b64: imgB64
       };
       try {
-        const res = await fetch(`${API_BASE}/blueprints/analyze`, {
+        const res = await window.SentinelCommon.authFetch(`${API_BASE}/blueprints/analyze`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload)
@@ -1656,7 +1701,7 @@
       const lng = parseFloat(document.getElementById('volLng').value);
       if (!name || isNaN(lat) || isNaN(lng)) return;
       try {
-        const res = await fetch(`${API_BASE}/volunteers`, {
+        const res = await window.SentinelCommon.authFetch(`${API_BASE}/volunteers`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -1678,7 +1723,7 @@
 
     async function updateAssignmentStatus(assignmentId, status) {
       try {
-        await fetch(`${API_BASE}/assignments/${assignmentId}/status`, {
+        await window.SentinelCommon.authFetch(`${API_BASE}/assignments/${assignmentId}/status`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ status: status })
@@ -1699,7 +1744,7 @@
       });
       if (!b64) return;
       try {
-        const res = await fetch(`${API_BASE}/cases/${activeCaseId}/reference-photo`, {
+        const res = await window.SentinelCommon.authFetch(`${API_BASE}/cases/${activeCaseId}/reference-photo`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ ref_image_b64: b64 })
@@ -1722,7 +1767,7 @@
       if (!activeCaseId) return;
       const box = document.getElementById('cmCalibrationBox');
       try {
-        const res = await fetch(`${API_BASE}/cases/${activeCaseId}/calibrate`, { method: "POST" });
+        const res = await window.SentinelCommon.authFetch(`${API_BASE}/cases/${activeCaseId}/calibrate`, { method: "POST" });
         const data = await res.json();
         box.classList.remove('hidden');
         if (data.calibrated) {
@@ -1768,7 +1813,7 @@
       };
 
       try {
-        const res = await fetch(`${API_BASE}/cases`, {
+        const res = await window.SentinelCommon.authFetch(`${API_BASE}/cases`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload)
@@ -1784,52 +1829,34 @@
       }
     }
 
-    // --- WEBSOCKET CONNECTION ---
-    let wsFallbackTimer = null;
+    // --- WEBSOCKET + SSE REAL-TIME TELEMETRY ---
+    let realtimeClient = null;
     function initWebSocket() {
       const wsBadge = document.getElementById("wsStatusBadge");
-      const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
-      const wsHost = window.location.host || "127.0.0.1:8000";
-      const ws = new WebSocket(`${wsProto}//${wsHost}/ws/dashboard`);
-
-      ws.onopen = function() {
-        wsBadge.className = "text-[11px] font-mono tracking-widest text-emerald-400 uppercase font-bold ml-1.5 pl-2 border-l border-zinc-700";
-        wsBadge.innerText = "WS LIVE";
-        if (wsFallbackTimer) {
-          clearInterval(wsFallbackTimer);
-          wsFallbackTimer = null;
-        }
-      };
-
-      ws.onmessage = function(event) {
-        try {
-          const payload = JSON.parse(event.data);
-          if (payload.type === "NEW_TIP") {
-            if (payload.case_id === activeCaseId) {
-              selectCase(activeCaseId);
-            }
-          } else if (payload.type === "TIP_VERIFIED" || payload.type === "ASSIGNMENT_UPDATED") {
+      const rootApi = API_BASE.replace(/\/api\/v1$/, '');
+      realtimeClient = window.SentinelCommon.connectRealtime(
+        rootApi,
+        function(payload) {
+          if (payload.type === "NEW_TIP" || payload.type === "TIP_VERIFIED" || payload.type === "ASSIGNMENT_UPDATED") {
             if (!payload.case_id || payload.case_id === activeCaseId) {
               selectCase(activeCaseId);
             }
+          } else if (payload.type === "VOLUNTEER_GPS_UPDATE") {
+            if (activeCaseId) fetchIndoorGuidance(activeCaseId);
           } else if (payload.type === "NEW_CASE") {
             fetchCases();
           }
-        } catch (e) {
-          console.error("WS parse error:", e);
+        },
+        function(state) {
+          if (state === "WS_LIVE" || state === "SSE_LIVE") {
+            wsBadge.className = "text-[11px] font-mono tracking-widest text-emerald-400 uppercase font-bold ml-1.5 pl-2 border-l border-zinc-700";
+            wsBadge.innerText = state === "SSE_LIVE" ? "SSE LIVE" : "WS LIVE";
+          } else {
+            wsBadge.className = "text-[11px] font-mono tracking-widest text-zinc-500 uppercase font-bold ml-1.5 pl-2 border-l border-zinc-700";
+            wsBadge.innerText = "POLL SYNC";
+          }
         }
-      };
-
-      ws.onclose = function() {
-        wsBadge.className = "text-[11px] font-mono tracking-widest text-zinc-500 uppercase font-bold ml-1.5 pl-2 border-l border-zinc-700";
-        wsBadge.innerText = "POLL SYNC";
-        if (!wsFallbackTimer) {
-          wsFallbackTimer = setInterval(() => {
-            if (activeCaseId) selectCase(activeCaseId);
-          }, 15000);
-        }
-        setTimeout(initWebSocket, 5000);
-      };
+      );
     }
 
     // Boot

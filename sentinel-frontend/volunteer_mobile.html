@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>SENTINEL V3 | Field Responder Mobile Terminal</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/lucide@0.468.0/dist/umd/lucide.min.js"></script>
+  <script src="/js/sentinel_common.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
+  <style>
+    body { font-family: 'Inter', sans-serif; background: #09090b; color: #f4f4f5; }
+    .mono { font-family: 'JetBrains Mono', monospace; }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col p-3 max-w-md mx-auto gap-3">
+  <header class="bg-zinc-950 border border-zinc-800 rounded-xl p-3 flex items-center justify-between">
+    <div>
+      <div class="text-[10px] mono uppercase tracking-widest text-emerald-400">SENTINEL V3 // FIELD RESPONDER</div>
+      <h1 class="text-sm font-bold text-white">Mobile Indoor Intercept & GPS</h1>
+    </div>
+    <a href="/dashboard.html" class="px-2.5 py-1.5 rounded bg-zinc-900 border border-zinc-700 text-[10px] mono text-zinc-300">C4I HUB</a>
+  </header>
+
+  <section class="bg-zinc-950 border border-zinc-800 rounded-xl p-3 space-y-2.5">
+    <div class="flex gap-2">
+      <div class="flex-1">
+        <label class="text-[10px] mono text-zinc-400 uppercase block mb-1">Unit ID</label>
+        <select id="unit-id" class="w-full bg-zinc-900 border border-zinc-700 rounded px-2.5 py-2 text-xs mono text-white">
+          <option value="VOL-01">VOL-01 (Unit V-01 Rohan)</option>
+          <option value="VOL-02">VOL-02 (Unit V-02 Priya)</option>
+          <option value="VOL-03">VOL-03 (Unit V-03 Kunal)</option>
+        </select>
+      </div>
+      <div class="w-24">
+        <label class="text-[10px] mono text-zinc-400 uppercase block mb-1">Floor</label>
+        <input id="unit-floor" type="number" value="0" class="w-full bg-zinc-900 border border-zinc-700 rounded px-2.5 py-2 text-xs mono text-white">
+      </div>
+    </div>
+    <div class="grid grid-cols-2 gap-2">
+      <button onclick="sendGpsHeartbeat()" class="py-2 px-3 bg-emerald-600 hover:bg-emerald-500 text-black font-bold rounded-lg text-xs mono flex items-center justify-center gap-1.5">
+        <i data-lucide="locate-fixed" class="w-3.5 h-3.5"></i> SEND GPS PING
+      </button>
+      <button id="auto-ping-btn" onclick="toggleAutoPing()" class="py-2 px-3 bg-zinc-900 border border-zinc-700 text-zinc-200 font-bold rounded-lg text-xs mono">
+        AUTO GPS: OFF
+      </button>
+    </div>
+    <div id="gps-status" class="text-[10px] mono text-zinc-400 bg-zinc-900/60 border border-zinc-800 rounded p-2">
+      Awaiting GPS lock or manual heartbeat...
+    </div>
+  </section>
+
+  <section class="bg-zinc-950 border border-zinc-800 rounded-xl p-3 flex-1 flex flex-col gap-2">
+    <div class="flex items-center justify-between">
+      <span class="text-[10px] mono uppercase tracking-wider text-amber-400 font-bold">Active Case Assignments</span>
+      <select id="case-select" onchange="loadAssignments()" class="bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-[10px] mono text-white"></select>
+    </div>
+    <div id="assignment-list" class="space-y-2.5 text-xs">
+      <div class="text-zinc-500 text-[11px] mono">Loading active indoor targets...</div>
+    </div>
+  </section>
+
+  <script>
+    const esc = (v) => (window.SentinelCommon ? window.SentinelCommon.escapeHtml(v) : String(v || ''));
+    let autoTimer = null;
+
+    async function initMobile() {
+      const resp = await fetch('/api/v1/cases');
+      const data = await resp.json();
+      const sel = document.getElementById('case-select');
+      (data.cases || []).forEach(c => {
+        const opt = document.createElement('option');
+        opt.value = c.id;
+        opt.textContent = `${c.id} - ${c.name}`;
+        sel.appendChild(opt);
+      });
+      await loadAssignments();
+      if (window.lucide) lucide.createIcons();
+    }
+
+    async function loadAssignments() {
+      const caseId = document.getElementById('case-select').value;
+      if (!caseId) return;
+      const resp = await fetch(`/api/v1/cases/${encodeURIComponent(caseId)}/indoor-guidance`);
+      const data = await resp.json();
+      const box = document.getElementById('assignment-list');
+      const assignments = data.assignments || [];
+      if (!assignments.length) {
+        box.innerHTML = '<div class="text-zinc-500 text-[11px] mono p-3 bg-zinc-900/50 rounded border border-zinc-800">No indoor breach assignments dispatched yet for this case.</div>';
+        return;
+      }
+      box.innerHTML = assignments.map(a => {
+        const urgClass = a.urgency_state === 'CRITICAL_CONTAINMENT' ? 'border-red-500/60 bg-red-950/20' : 'border-emerald-500/40 bg-zinc-900/70';
+        const rem = a.window_remaining_sec !== null && a.window_remaining_sec !== undefined ? `${a.window_remaining_sec}s window` : 'Active';
+        return `
+          <div class="border ${urgClass} rounded-lg p-3 space-y-2">
+            <div class="flex justify-between items-center">
+              <span class="font-bold text-white mono">${esc(a.unit_label)} (${esc(a.role_type)})</span>
+              <span class="px-2 py-0.5 rounded bg-black/50 border border-zinc-700 text-[10px] mono text-amber-300">${esc(a.status)}</span>
+            </div>
+            <div class="text-[11px] text-zinc-300">
+              <strong>Target:</strong> ${esc(a.target_building || 'N/A')} | Wing ${esc(a.target_wing || '-')} | Fl ${esc(a.target_floor ?? '-')} | Unit ${esc(a.target_unit || '-')}
+            </div>
+            <div class="text-[10px] mono text-zinc-400">Chokepoint: ${esc(a.exit_chokepoint || 'N/A')} | ${esc(rem)}</div>
+            <div class="text-[11px] text-zinc-200 bg-black/40 p-2 rounded border border-zinc-800">${esc(a.instructions)}</div>
+            <div class="grid grid-cols-3 gap-1.5 pt-1">
+              <button onclick="setAssignStatus('${esc(a.id)}', 'ON_SITE')" class="py-1.5 bg-blue-600/80 hover:bg-blue-500 text-white rounded text-[10px] mono font-bold">ON SITE</button>
+              <button onclick="setAssignStatus('${esc(a.id)}', 'CLEARED')" class="py-1.5 bg-zinc-700 hover:bg-zinc-600 text-white rounded text-[10px] mono font-bold">CLEARED</button>
+              <button onclick="setAssignStatus('${esc(a.id)}', 'CONFIRMED_SIGHTING')" class="py-1.5 bg-emerald-600 hover:bg-emerald-500 text-black rounded text-[10px] mono font-bold">FOUND</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    async function setAssignStatus(aid, status) {
+      const f = window.SentinelCommon ? window.SentinelCommon.authFetch : fetch;
+      const resp = await f(`/api/v1/assignments/${encodeURIComponent(aid)}/status`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status })
+      });
+      if (resp.ok) {
+        await loadAssignments();
+      } else {
+        const err = await resp.json().catch(() => ({}));
+        alert(err.detail || 'Sign in as an Operative to update dispatch status.');
+      }
+    }
+
+    function sendGpsHeartbeat() {
+      const vid = document.getElementById('unit-id').value;
+      const floor = parseInt(document.getElementById('unit-floor').value || '0', 10);
+      const statusBox = document.getElementById('gps-status');
+      const postPing = async (lat, lng, modeLabel) => {
+        const resp = await fetch(`/api/v1/volunteers/${encodeURIComponent(vid)}/heartbeat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ lat, lng, current_floor: floor, status: 'EN_ROUTE' })
+        });
+        const res = await resp.json();
+        statusBox.textContent = `${modeLabel} | ${vid} -> (${lat.toFixed(5)}, ${lng.toFixed(5)}) Fl ${floor} @ ${new Date().toLocaleTimeString()}`;
+      };
+      if (navigator.geolocation) {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => postPing(pos.coords.latitude, pos.coords.longitude, 'GPS_LOCK'),
+          () => postPing(19.0185, 72.8452, 'SIM_FALLBACK'),
+          { enableHighAccuracy: true, timeout: 4000 }
+        );
+      } else {
+        postPing(19.0185, 72.8452, 'SIM_FALLBACK');
+      }
+    }
+
+    function toggleAutoPing() {
+      const btn = document.getElementById('auto-ping-btn');
+      if (autoTimer) {
+        clearInterval(autoTimer);
+        autoTimer = null;
+        btn.textContent = 'AUTO GPS: OFF';
+      } else {
+        sendGpsHeartbeat();
+        autoTimer = setInterval(sendGpsHeartbeat, 10000);
+        btn.textContent = 'AUTO GPS: ON (10s)';
+      }
+    }
+
+    initMobile();
+  </script>
+</body>
+</html>

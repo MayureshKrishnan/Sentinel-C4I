@@ -47,11 +47,15 @@ class SpatialMathEngine:
         lkp_lng: float, 
         hours_elapsed: float = 1.0, 
         base_slope_deg: float = 3.5, 
-        num_vertices: int = 24
+        num_vertices: int = 24,
+        enable_coast_mask: bool = True,
+        use_live_dem: bool = False,
+        use_osrm_road: bool = False,
     ) -> dict:
         """
         Generates realistic, non-circular, anisotropic search perimeter polygons 
-        using Tobler's Hiking Function across varying directional slopes and geographic friction.
+        using Tobler's Hiking Function with optional Open-Elevation DEM slope sampling
+        and OSRM road-network snapping (graceful offline fallback).
         """
         inner_coords = []
         outer_coords = []
@@ -61,31 +65,33 @@ class SpatialMathEngine:
         # Outer time multiplier (physics gate threshold, typically 2x elapsed hours)
         outer_hours = max(2.0, hours_elapsed * 1.8)
 
+        # Optional live Open-Elevation sampling along azimuths
+        dem_slopes = None
+        if use_live_dem:
+            dem_slopes = self._sample_open_elevation_slopes(lkp_lat, lkp_lng, num_vertices)
+
         for i in range(num_vertices):
             angle = i * (360.0 / num_vertices)
 
-            # Terrain slope variation per directional azimuth (simulating ridges, valleys, and roads)
-            # Produces an irregular, realistic organic shape
-            directional_slope = (
-                base_slope_deg + 
-                2.6 * math.sin(math.radians(angle * 2.0)) + 
-                1.4 * math.cos(math.radians(angle * 3.0))
-            )
-            # Clamp slope to realistic limits (-3 deg descent to +12 deg ascent)
+            if dem_slopes and i < len(dem_slopes):
+                directional_slope = dem_slopes[i]
+            else:
+                directional_slope = (
+                    base_slope_deg + 
+                    2.6 * math.sin(math.radians(angle * 2.0)) + 
+                    1.4 * math.cos(math.radians(angle * 3.0))
+                )
             directional_slope = max(-3.0, min(12.0, directional_slope))
             slopes_sampled.append(directional_slope)
 
-            # Evaluate Tobler's speed for this direction
             v = self.calculate_tobler_speed(directional_slope)
             speeds_sampled.append(v)
 
-            # Compute exhausted travel distances
             dist_inner = (v / self.lambda_decay) * (1.0 - math.exp(-self.lambda_decay * hours_elapsed))
             dist_outer = (v / self.lambda_decay) * (1.0 - math.exp(-self.lambda_decay * outer_hours))
 
-            # Geographic coastline/barrier constraint for Mumbai coastal zone:
-            # Bearings 240 deg - 300 deg face the Arabian Sea
-            if 18.8 <= lkp_lat <= 19.3 and 72.7 <= lkp_lng <= 73.1:
+            # Geographic coastline/barrier constraint only when explicitly applicable to Mumbai coastal zone
+            if enable_coast_mask and 18.8 <= lkp_lat <= 19.3 and 72.7 <= lkp_lng <= 73.1:
                 if 235 <= angle <= 305:
                     dist_inner = min(dist_inner, 2.3)
                     dist_outer = min(dist_outer, 3.8)
@@ -96,6 +102,10 @@ class SpatialMathEngine:
             inner_coords.append(inner_pt)
             outer_coords.append(outer_pt)
 
+        osrm_road_routes = []
+        if use_osrm_road:
+            osrm_road_routes = self._fetch_osrm_corridors(lkp_lat, lkp_lng, inner_coords[::4])
+
         avg_slope = round(sum(slopes_sampled) / len(slopes_sampled), 1)
         min_speed = round(min(speeds_sampled), 1)
         max_speed = round(max(speeds_sampled), 1)
@@ -103,15 +113,65 @@ class SpatialMathEngine:
         return {
             "inner_polygon": inner_coords,
             "outer_polygon": outer_coords,
+            "osrm_corridors": osrm_road_routes,
             "metrics": {
                 "average_slope_deg": avg_slope,
                 "min_speed_kmh": min_speed,
                 "max_speed_kmh": max_speed,
                 "num_vertices": num_vertices,
                 "hours_elapsed": hours_elapsed,
-                "isochrone_type": "TOBLER_ANISOTROPIC_POLYGON"
+                "isochrone_type": "TOBLER_ANISOTROPIC_LIVE_DEM" if dem_slopes else "TOBLER_ANISOTROPIC_POLYGON",
+                "road_network_snapped": bool(osrm_road_routes),
             }
         }
+
+    def _sample_open_elevation_slopes(self, lat: float, lng: float, num_vertices: int) -> list:
+        """Fetches real terrain elevations around LKP via Open-Elevation with fast timeout fallback."""
+        try:
+            import urllib.request
+            import json as _json
+            sample_pts = [f"{lat:.5f},{lng:.5f}"]
+            for i in range(num_vertices):
+                pt = self.destination_point(lat, lng, 1.0, i * (360.0 / num_vertices))
+                sample_pts.append(f"{pt[0]:.5f},{pt[1]:.5f}")
+            url = f"https://api.open-elevation.com/api/v1/lookup?locations={'|'.join(sample_pts)}"
+            req = urllib.request.Request(url, headers={"User-Agent": "Sentinel-C4I/3.5"})
+            with urllib.request.urlopen(req, timeout=2.0) as resp:
+                data = _json.loads(resp.read().decode("utf-8"))
+            results = data.get("results") or []
+            if len(results) < num_vertices + 1:
+                return []
+            center_elev = float(results[0].get("elevation", 0.0))
+            slopes = []
+            for r in results[1 : num_vertices + 1]:
+                rise_m = float(r.get("elevation", center_elev)) - center_elev
+                slope_deg = math.degrees(math.atan2(rise_m, 1000.0))
+                slopes.append(slope_deg)
+            return slopes
+        except Exception:
+            return []
+
+    def _fetch_osrm_corridors(self, lat: float, lng: float, targets: list) -> list:
+        """Fetches walking/road geometry via public OSRM API when online, else returns []."""
+        routes = []
+        try:
+            import urllib.request
+            import json as _json
+            for t_lat, t_lng in targets[:4]:
+                url = (
+                    f"https://router.project-osrm.org/route/v1/foot/"
+                    f"{lng:.5f},{lat:.5f};{t_lng:.5f},{t_lat:.5f}?overview=simplified&geometries=geojson"
+                )
+                req = urllib.request.Request(url, headers={"User-Agent": "Sentinel-C4I/3.5"})
+                with urllib.request.urlopen(req, timeout=1.8) as resp:
+                    payload = _json.loads(resp.read().decode("utf-8"))
+                rlist = payload.get("routes") or []
+                if rlist:
+                    coords = rlist[0].get("geometry", {}).get("coordinates") or []
+                    routes.append([[c[1], c[0]] for c in coords])
+        except Exception:
+            return routes
+        return routes
 
     def haversine_km(self, lat1: float, lon1: float, lat2: float, lon2: float) -> float:
         """ Calculates great-circle distance between two points in km. """

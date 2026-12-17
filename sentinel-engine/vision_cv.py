@@ -45,9 +45,49 @@ def hamming_distance_hex(h1: str, h2: str) -> int:
     return (int(h1, 16) ^ int(h2, 16)).bit_count()
 
 
-def extract_dominant_attire_colors(img_bgr: np.ndarray, face_box: Optional[Tuple[int, int, int, int]] = None) -> List[str]:
-    """Extract dominant garment colors from face-anchored torso crop (or center crop if back-view)."""
+def _detect_hog_person_torso(img_bgr: np.ndarray) -> Optional[np.ndarray]:
+    """Use OpenCV HOG pedestrian detector to isolate torso box when frontal face isn't visible."""
     h_img, w_img = img_bgr.shape[:2]
+    if h_img < 96 or w_img < 64:
+        return None
+    hog = cv2.HOGDescriptor()
+    hog.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
+    scale = min(1.0, 480.0 / max(h_img, w_img))
+    proc = cv2.resize(img_bgr, (max(64, int(w_img * scale)), max(128, int(h_img * scale))))
+    rects, weights = hog.detectMultiScale(proc, winStride=(8, 8), padding=(8, 8), scale=1.05)
+    if len(rects) == 0:
+        return None
+    best_idx = int(np.argmax(weights))
+    x, y, w, h = [int(v / scale) for v in rects[best_idx]]
+    y1 = min(h_img - 1, max(0, y + int(h * 0.20)))
+    y2 = min(h_img, max(y1 + 8, y + int(h * 0.62)))
+    x1 = min(w_img - 1, max(0, x + int(w * 0.20)))
+    x2 = min(w_img, max(x1 + 8, x + int(w * 0.80)))
+    return img_bgr[y1:y2, x1:x2]
+
+
+def _grabcut_foreground_mask(crop_bgr: np.ndarray) -> np.ndarray:
+    """Quick 2-iter GrabCut foreground mask on center torso crop to suppress background clutter."""
+    h, w = crop_bgr.shape[:2]
+    if h < 20 or w < 20:
+        return np.ones((h, w), dtype=bool)
+    try:
+        mask = np.zeros((h, w), np.uint8)
+        rect = (max(1, int(w * 0.12)), max(1, int(h * 0.08)), max(4, int(w * 0.76)), max(4, int(h * 0.84)))
+        bgd, fgd = np.zeros((1, 65), np.float64), np.zeros((1, 65), np.float64)
+        cv2.grabCut(crop_bgr, mask, rect, bgd, fgd, 2, cv2.GC_INIT_WITH_RECT)
+        fg = (mask == cv2.GC_FGD) | (mask == cv2.GC_PR_FGD)
+        if np.sum(fg) >= (0.15 * h * w):
+            return fg
+    except Exception:
+        pass
+    return np.ones((h, w), dtype=bool)
+
+
+def extract_dominant_attire_colors(img_bgr: np.ndarray, face_box: Optional[Tuple[int, int, int, int]] = None) -> Tuple[List[str], str]:
+    """Extract dominant garment colors from face-anchored, HOG-person-anchored, or GrabCut torso crop."""
+    h_img, w_img = img_bgr.shape[:2]
+    crop_mode = "GRABCUT_CENTER"
     if face_box is not None:
         fx, fy, fw, fh = face_box
         y1 = min(h_img - 1, max(0, int(fy + fh * 1.1)))
@@ -55,31 +95,52 @@ def extract_dominant_attire_colors(img_bgr: np.ndarray, face_box: Optional[Tuple
         x1 = min(w_img - 1, max(0, int(fx - fw * 0.6)))
         x2 = min(w_img, max(x1 + 8, int(fx + fw * 1.6)))
         crop = img_bgr[y1:y2, x1:x2]
+        crop_mode = "FACE_ANCHORED_TORSO"
     else:
-        crop = img_bgr[int(h_img * 0.25):int(h_img * 0.85), int(w_img * 0.22):int(w_img * 0.78)]
+        hog_crop = _detect_hog_person_torso(img_bgr)
+        if hog_crop is not None and hog_crop.size > 0:
+            crop = hog_crop
+            crop_mode = "HOG_PERSON_TORSO"
+        else:
+            crop = img_bgr[int(h_img * 0.22):int(h_img * 0.85), int(w_img * 0.20):int(w_img * 0.80)]
 
     if crop.size == 0:
         crop = img_bgr
 
-    hsv = cv2.cvtColor(cv2.resize(crop, (96, 96)), cv2.COLOR_BGR2HSV)
+    resized = cv2.resize(crop, (96, 96))
+    fg_mask = _grabcut_foreground_mask(resized) if crop_mode == "GRABCUT_CENTER" else np.ones((96, 96), dtype=bool)
+    hsv = cv2.cvtColor(resized, cv2.COLOR_BGR2HSV)
     h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]  # OpenCV H: 0..179, S/V: 0..255
-    total = crop_area = 96 * 96
+    total = int(np.sum(fg_mask)) or (96 * 96)
 
     counts = {
-        "Black": int(np.sum(v < 52)),
-        "White": int(np.sum((s < 45) & (v > 195))),
-        "Grey": int(np.sum((s < 45) & (v >= 52) & (v <= 195))),
-        "Red": int(np.sum((s >= 70) & (v >= 50) & ((h < 10) | (h >= 165)))),
-        "Brown": int(np.sum((s >= 55) & (v >= 40) & (v < 145) & (h >= 10) & (h < 22))),
-        "Yellow": int(np.sum((s >= 70) & (v >= 110) & (h >= 22) & (h < 36))),
-        "Green": int(np.sum((s >= 55) & (v >= 45) & (h >= 36) & (h < 84))),
-        "Blue": int(np.sum((s >= 55) & (v >= 45) & (h >= 84) & (h < 132))),
+        "Black": int(np.sum(fg_mask & (v < 52))),
+        "White": int(np.sum(fg_mask & (s < 45) & (v > 195))),
+        "Grey": int(np.sum(fg_mask & (s < 45) & (v >= 52) & (v <= 195))),
+        "Red": int(np.sum(fg_mask & (s >= 70) & (v >= 50) & ((h < 10) | (h >= 165)))),
+        "Brown": int(np.sum(fg_mask & (s >= 55) & (v >= 40) & (v < 145) & (h >= 10) & (h < 22))),
+        "Yellow": int(np.sum(fg_mask & (s >= 70) & (v >= 110) & (h >= 22) & (h < 36))),
+        "Green": int(np.sum(fg_mask & (s >= 55) & (v >= 45) & (h >= 36) & (h < 84))),
+        "Blue": int(np.sum(fg_mask & (s >= 55) & (v >= 45) & (h >= 84) & (h < 132))),
     }
     sorted_colors = sorted(counts.items(), key=lambda x: x[1], reverse=True)
-    return [c for c, cnt in sorted_colors if (cnt / max(1, total)) >= 0.14][:3]
+    return [c for c, cnt in sorted_colors if (cnt / max(1, total)) >= 0.14][:3], crop_mode
+
+
+def merge_face_embeddings(embeddings: List[List[float]]) -> Optional[List[float]]:
+    """Average and L2-normalize multiple SFace 128-D embeddings across angles."""
+    valid = [np.asarray(e, dtype=np.float32) for e in (embeddings or []) if e]
+    if not valid:
+        return None
+    stacked = np.vstack([v / max(1e-6, np.linalg.norm(v)) for v in valid])
+    mean_vec = np.mean(stacked, axis=0)
+    norm = float(np.linalg.norm(mean_vec))
+    return (mean_vec / max(1e-6, norm)).tolist()
 
 
 class VisionCVEngine:
+    merge_face_embeddings = staticmethod(merge_face_embeddings)
+
     def __init__(self):
         self._has_models = os.path.exists(YUNET_PATH) and os.path.exists(SFACE_PATH)
         self._recognizer = None
@@ -199,8 +260,8 @@ class VisionCVEngine:
             elif biometric_result["cosine_similarity"] < 0.22:
                 face_conflict_risk = 0.85
 
-        # 2. Face-Anchored Torso Attire Color Matching
-        dominant_colors = extract_dominant_attire_colors(img_bgr, face_box=face_box)
+        # 2. Face/HOG/GrabCut-Anchored Torso Attire Color Matching
+        dominant_colors, crop_mode = extract_dominant_attire_colors(img_bgr, face_box=face_box)
         cloth_l = (case_cloth or "").lower()
         color_aliases = {
             "Blue": ("blue", "navy", "denim"),
@@ -249,6 +310,7 @@ class VisionCVEngine:
             "biometric": biometric_result,
             "face_match_bonus": face_match_bonus,
             "face_conflict_risk": face_conflict_risk,
+            "attire_crop_mode": crop_mode,
             "dominant_colors": dominant_colors,
             "matched_dossier_colors": matched_colors,
             "attire_match_score": attire_match_score,

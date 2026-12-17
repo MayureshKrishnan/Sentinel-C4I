@@ -112,8 +112,8 @@
             <h3 class="text-xl font-medium text-white mb-2">Phase 1: Raw Ingestion</h3>
             <p class="text-gray-400 font-light leading-relaxed mb-4">
               Intelligence enters the system via two streams: 
-              <span class="text-white font-medium">Public</span> (React Native app sending tips over 5G/4G) and 
-              <span class="text-white font-medium">Tactical</span> (NodeMCU hardware sending offline GPS pings via 915MHz LoRa mesh).
+              <span class="text-white font-medium">Public</span> (Browser &amp; Mobile Tip Portal with RapidFuzz Indic NLP + GPS) and 
+              <span class="text-white font-medium">Field Responders</span> (Live GPS Heartbeat Terminal via WebSocket + SSE).
             </p>
             <div class="bg-black border border-gray-800 p-4 font-mono text-[10px] text-gray-500 rounded">
               DATA: { lat: 19.033, lng: 73.029, img: <b64_hash>, timestamp: int }
@@ -121,12 +121,12 @@
           </div>
 
           <div class="step-box">
-            <h3 class="text-xl font-medium text-white mb-2">Phase 2: DeepFace Biometric Triage</h3>
+            <h3 class="text-xl font-medium text-white mb-2">Phase 2: YuNet + SFace Neural Biometrics &amp; HOG Attire Triage</h3>
             <p class="text-gray-400 font-light leading-relaxed mb-4">
-              Before a tip hits the dashboard, it is intercepted by the ML pipeline. If the tip contains CCTV or smartphone imagery, the VGG-Face model extracts a 2622-dimensional facial vector and computes the cosine distance against the missing subject's baseline vector.
+              Before a tip hits the command floor, VisionCVEngine runs perceptual dHash deduplication, OpenCV YuNet face detection, SFace 128-D cosine similarity against enrolled case reference photos, and HOG+GrabCut torso clothing color extraction.
             </p>
             <div class="bg-black border border-gray-800 p-4 font-mono text-[10px] text-emerald-500 rounded">
-              EVAL: Cosine Distance = 0.18 -> MATCH CONFIRMED (P0 Status Assigned)
+              EVAL: SFace Cosine Similarity = 0.64 -> BIOMETRIC MATCH VERIFIED (FP Risk Reduced)
             </div>
           </div>
 
@@ -171,7 +171,7 @@
                 <td><span class="text-red-400 font-medium">[CRIT] / P0</span></td>
                 <td>
                   <span class="text-gray-400 font-light text-sm block mb-1">Priority Zero (Critical Match)</span>
-                  <span class="text-gray-600 text-xs">A tip that has been passed through the DeepFace neural network and yielded a high-confidence biometric match. It triggers red alerts on the dashboard.</span>
+                  <span class="text-gray-600 text-xs">A tip that passed YuNet+SFace biometric triage or independent multi-source DBSCAN clustering with actionable credibility.</span>
                 </td>
               </tr>
               <tr>
@@ -182,10 +182,10 @@
                 </td>
               </tr>
               <tr>
-                <td><span class="text-white font-medium">LoRa MESH</span></td>
+                <td><span class="text-white font-medium">WebSocket + SSE</span></td>
                 <td>
-                  <span class="text-gray-400 font-light text-sm block mb-1">Long Range Offline Network</span>
-                  <span class="text-gray-600 text-xs">A decentralized radio network used by responders when standard cell towers fail. Nodes relay tiny 15-byte GPS packets to each other until they hit the Command Center.</span>
+                  <span class="text-gray-400 font-light text-sm block mb-1">Dual-Channel Real-Time Telemetry</span>
+                  <span class="text-gray-600 text-xs">Bi-directional WebSocket updates with automatic Server-Sent Events (SSE) fallback for field GPS heartbeats and live tip triage alerts.</span>
                 </td>
               </tr>
               <tr>
@@ -196,10 +196,10 @@
                 </td>
               </tr>
               <tr>
-                <td><span class="text-white font-medium">PuLP Optimizer</span></td>
+                <td><span class="text-white font-medium">PuLP MILP Optimizer</span></td>
                 <td>
-                  <span class="text-gray-400 font-light text-sm block mb-1">Linear Programming Engine</span>
-                  <span class="text-gray-600 text-xs">An upcoming feature. A backend python algorithm that calculates the most efficient way to assign available volunteers to open search sectors based on real-time distances.</span>
+                  <span class="text-gray-400 font-light text-sm block mb-1">Integer Linear Programming Dispatch</span>
+                  <span class="text-gray-600 text-xs">Active backend COIN-OR CBC MILP solver optimizing volunteer assignments across target room containment and nearest exit chokepoints using exact A* distances and floor penalties.</span>
                 </td>
               </tr>
             </tbody>
