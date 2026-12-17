@@ -28,6 +28,7 @@ try:
     from indoor_guidance import IndoorGuidanceEngine, infer_indoor_precision
     from vision_cv import VisionCVEngine
     from blueprint_analyzer import BlueprintAnalyzer
+    from astra_3d_scene import Astra3DSceneCompiler
     from indian_c4i import (
         compute_indian_transit_network,
         parse_indic_tip,
@@ -41,6 +42,7 @@ except ImportError:
     from app.engine.indoor_guidance import IndoorGuidanceEngine, infer_indoor_precision
     from app.engine.vision_cv import VisionCVEngine
     from app.engine.blueprint_analyzer import BlueprintAnalyzer
+    from app.engine.astra_3d_scene import Astra3DSceneCompiler
     from app.engine.indian_c4i import (
         compute_indian_transit_network,
         parse_indic_tip,
@@ -132,6 +134,7 @@ matrix_tracker = ConfusionMatrixTracker()
 indoor_engine = IndoorGuidanceEngine()
 vision_engine = VisionCVEngine()
 blueprint_analyzer = BlueprintAnalyzer()
+astra_3d_compiler = Astra3DSceneCompiler()
 
 # Pydantic Schemas
 class CaseCreateModel(BaseModel):
@@ -197,6 +200,17 @@ class VisionAnalyzeModel(BaseModel):
     image_b64: str
     case_id: Optional[str] = None
     case_cloth: Optional[str] = None
+
+class AstraSceneRequestModel(BaseModel):
+    building_name: Optional[str] = None
+    floor_number: Optional[int] = None
+    target_unit: Optional[str] = None
+    width_m: Optional[float] = 40.0
+    height_m: Optional[float] = 24.0
+    floorplan_image_b64: Optional[str] = None
+    openai_api_key: Optional[str] = None
+    model: Optional[str] = "gpt-6.3-astra"
+    custom_instruction: Optional[str] = None
 
 class TipVerifyModel(BaseModel):
     outcome: str  # VERIFIED_TRUE | CONFIRMED_FALSE | NEEDS_CROSS_CHECK | ACTIONABLE
@@ -853,6 +867,84 @@ def calibrate_case_triage(case_id: str):
     return {"status": "success", "case_id": case_id, **matrix_tracker.calibrate_triage_weights(tips)}
 
 
+def _resolve_case_3d_inputs(
+    case: dict,
+    building_name: Optional[str] = None,
+    floor_number: Optional[int] = None,
+    target_unit: Optional[str] = None,
+    width_m: float = 40.0,
+    height_m: float = 24.0,
+    floorplan_image_b64: Optional[str] = None,
+):
+    tips = get_tips_by_case(case["id"])
+    volunteers = get_all_volunteers()
+    indoor_tips = [
+        t for t in tips
+        if t.get("triage_status") not in ("QUARANTINED", "CONFIRMED_FALSE")
+        and (t.get("building_name") or t.get("floor_number") is not None or t.get("unit_room"))
+    ]
+    focus_tip = indoor_tips[0] if indoor_tips else (tips[0] if tips else None)
+
+    bldg = building_name or (focus_tip.get("building_name") if focus_tip else None) or "Shanti Niketan Apartments"
+    flr = floor_number if floor_number is not None else ((focus_tip.get("floor_number") if focus_tip else None) if (focus_tip and focus_tip.get("floor_number") is not None) else 4)
+    unit = target_unit or (focus_tip.get("unit_room") if focus_tip else None) or "Room 405"
+
+    bp = None if floorplan_image_b64 else get_building_blueprint(bldg, flr)
+    if not bp:
+        bp = blueprint_analyzer.analyze_floorplan(
+            building_name=bldg,
+            floor_number=flr,
+            width_m=width_m,
+            height_m=height_m,
+            image_b64=floorplan_image_b64,
+            target_unit=unit,
+        )
+
+    guidance = None
+    if focus_tip:
+        guidance = indoor_engine.build_guidance_plan(focus_tip, case, blueprint_result=bp, volunteers=volunteers)
+    transit = compute_indian_transit_network(float(case["lkp_lat"]), float(case["lkp_lng"]), elapsed_hours=1.0)
+    return tips, volunteers, bp, guidance, transit
+
+
+@app.get("/api/v1/cases/{case_id}/3d-scene")
+def get_case_3d_scene(
+    case_id: str,
+    building_name: Optional[str] = None,
+    floor_number: Optional[int] = None,
+    target_unit: Optional[str] = None,
+):
+    case = get_case_by_id(case_id)
+    if not case:
+        raise HTTPException(status_code=404, detail="Case folder not found.")
+    tips, volunteers, bp, guidance, transit = _resolve_case_3d_inputs(
+        case, building_name=building_name, floor_number=floor_number, target_unit=target_unit
+    )
+    scene = astra_3d_compiler.compile_scene(case, bp, guidance, tips, volunteers, transit=transit)
+    return {"status": "success", "scene": scene}
+
+
+@app.post("/api/v1/cases/{case_id}/3d-scene/astra")
+def generate_case_3d_scene_with_astra(case_id: str, req: AstraSceneRequestModel):
+    case = get_case_by_id(case_id)
+    if not case:
+        raise HTTPException(status_code=404, detail="Case folder not found.")
+    tips, volunteers, bp, guidance, transit = _resolve_case_3d_inputs(
+        case,
+        building_name=req.building_name,
+        floor_number=req.floor_number,
+        target_unit=req.target_unit,
+        width_m=req.width_m or 40.0,
+        height_m=req.height_m or 24.0,
+        floorplan_image_b64=req.floorplan_image_b64,
+    )
+    scene = astra_3d_compiler.generate_with_astra(
+        case, bp, guidance, tips, volunteers, transit=transit,
+        api_key=req.openai_api_key, model=req.model, custom_instruction=req.custom_instruction
+    )
+    return {"status": "success", "scene": scene}
+
+
 @app.post("/api/v1/vision/analyze")
 def analyze_vision_frame(req: VisionAnalyzeModel):
     cloth = req.case_cloth
@@ -1179,6 +1271,11 @@ async def serve_officer_console():
 @app.get("/pipeline")
 async def serve_pipeline():
     return serve_html_file("pipeline.html")
+
+@app.get("/blueprint_3d.html")
+@app.get("/blueprint_3d")
+async def serve_blueprint_3d():
+    return serve_html_file("blueprint_3d.html")
 
 @app.get("/architecture.html")
 @app.get("/architecture")

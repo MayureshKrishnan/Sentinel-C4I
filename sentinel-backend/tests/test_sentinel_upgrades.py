@@ -369,6 +369,31 @@ class SentinelUpgradeTests(unittest.TestCase):
         self.assertTrue(cal["calibrated"])
         self.assertIn("recommended_actionable_threshold", cal)
 
+    def test_6_3d_blueprint_scene_and_astra_compiler(self):
+        # Verify 3D HTML page and 3D scene API endpoints
+        page_res = self.client.get("/blueprint_3d.html")
+        self.assertEqual(page_res.status_code, 200)
+        self.assertIn("threeContainer", page_res.text)
+
+        sc_res = self.client.get("/api/v1/cases/CASE-01/3d-scene")
+        self.assertEqual(sc_res.status_code, 200)
+        scene = sc_res.json()["scene"]
+        self.assertEqual(scene["case"]["id"], "CASE-01")
+        self.assertGreater(len(scene["building"]["wall_boxes"]), 0)
+        self.assertGreater(len(scene["building"]["escape_paths"]), 0)
+        self.assertGreaterEqual(len(scene["system_nodes_3d"]), 9)
+        self.assertIn("import bpy", scene["blender_bpy_script"])
+        self.assertIn("GPT-6.3 Astra", scene["astra_prompt"])
+
+        astra_res = self.client.post("/api/v1/cases/CASE-01/3d-scene/astra", json={
+            "building_name": "Shanti Niketan Apartments",
+            "floor_number": 4,
+            "target_unit": "Room 405",
+            "custom_instruction": "Add CCTV cones at Main Gate",
+        })
+        self.assertEqual(astra_res.status_code, 200)
+        self.assertEqual(astra_res.json()["scene"]["astra_status"], "READY_FOR_KEY")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

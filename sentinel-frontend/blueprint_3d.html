@@ -1,0 +1,684 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <meta http-equiv="Pragma" content="no-cache">
+  <meta http-equiv="Expires" content="0">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Sentinel V3 | 3D Scale Blueprint &amp; Astra 6.3 Twin</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    body {
+      background-color: #050505;
+      color: #f4f4f5;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      overflow-x: hidden;
+    }
+    .tech-panel {
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: linear-gradient(180deg, rgba(20, 20, 23, 0.94) 0%, rgba(10, 10, 12, 0.98) 100%);
+      backdrop-filter: blur(14px);
+      border-radius: 6px;
+      position: relative;
+      box-shadow: 0 4px 25px -2px rgba(0, 0, 0, 0.7);
+    }
+    .tech-panel::before {
+      content: ''; position: absolute; top: -1px; left: -1px; width: 10px; height: 10px;
+      border-top: 2px solid #e4e4e7; border-left: 2px solid #e4e4e7; border-top-left-radius: 4px; pointer-events: none;
+    }
+    .tech-panel::after {
+      content: ''; position: absolute; bottom: -1px; right: -1px; width: 10px; height: 10px;
+      border-bottom: 2px solid #e4e4e7; border-right: 2px solid #e4e4e7; border-bottom-right-radius: 4px; pointer-events: none;
+    }
+    select option { background-color: #09090b; color: #ffffff; }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- Top Navigation Bar -->
+  <header class="h-16 w-full border-b border-zinc-800 flex items-center justify-between px-6 bg-[#080808]/95 backdrop-blur sticky top-0 z-50 shrink-0">
+    <div class="flex items-center gap-3 shrink-0">
+      <div class="w-2.5 h-2.5 rounded-full bg-white animate-pulse shadow-[0_0_10px_#ffffff]"></div>
+      <a href="index.html?v=3" class="font-bold tracking-widest uppercase text-sm sm:text-base text-white flex items-center gap-2 hover:opacity-90 transition whitespace-nowrap">
+        Sentinel V3 <span class="hidden sm:inline-block text-xs font-mono px-2 py-0.5 rounded bg-zinc-900 text-zinc-300 border border-zinc-700 font-semibold tracking-normal">3D TACTICAL TWIN</span>
+      </a>
+    </div>
+
+    <nav class="hidden md:flex gap-5 lg:gap-7 text-xs font-mono tracking-widest uppercase items-center shrink-0">
+      <a href="index.html?v=3" class="text-zinc-400 hover:text-white transition py-1 whitespace-nowrap">Home</a>
+      <a href="dashboard.html?v=3" class="text-zinc-400 hover:text-white transition py-1 whitespace-nowrap">Command Dashboard</a>
+      <a href="submit_tip.html?v=3" class="text-zinc-400 hover:text-white transition py-1 whitespace-nowrap">Public Ingress Portal</a>
+      <a href="pipeline.html?v=3" class="text-zinc-400 hover:text-white transition py-1 whitespace-nowrap">Pipeline</a>
+      <a href="architecture.html?v=3" class="text-zinc-400 hover:text-white transition py-1 whitespace-nowrap">Schema</a>
+      <a href="blueprint_3d.html?v=3" class="text-white border-b-2 border-white pb-1 font-bold whitespace-nowrap">3D Blueprint</a>
+      <a href="login.html" class="text-zinc-400 hover:text-white transition py-1 whitespace-nowrap">Auth Terminal</a>
+    </nav>
+
+    <div class="flex items-center gap-3 shrink-0">
+      <span id="engineBadge" class="text-[10px] font-mono px-2.5 py-1 rounded bg-emerald-950/80 border border-emerald-700 text-emerald-300 font-bold">WEBGL 3D READY</span>
+    </div>
+  </header>
+
+  <main class="flex-1 w-full max-w-[1880px] mx-auto p-4 sm:p-5 grid grid-cols-12 gap-5 items-start">
+
+    <!-- LEFT CONTROLS & ASTRA 6.3 GENERATOR (Col 1-3) -->
+    <div class="col-span-12 lg:col-span-3 flex flex-col gap-4">
+
+      <div class="tech-panel p-4 space-y-3 font-mono text-xs">
+        <div class="text-xs font-bold tracking-widest text-white uppercase border-b border-zinc-800 pb-2 flex justify-between items-center">
+          <span>🎯 Case &amp; Location Scale</span>
+          <span id="scaleBadge" class="text-[10px] text-zinc-300 bg-zinc-900 px-2 py-0.5 rounded border border-zinc-700">1:1 METER</span>
+        </div>
+
+        <div>
+          <label class="text-[10px] text-zinc-400 uppercase block mb-1">Active Case</label>
+          <select id="caseSelect3d" onchange="load3DScene()" class="w-full bg-black border border-zinc-700 rounded p-2 text-white text-xs"></select>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2">
+          <div>
+            <label class="text-[10px] text-zinc-400 uppercase block mb-1">Building Name</label>
+            <input type="text" id="bldgInput3d" value="Shanti Niketan Apartments" class="w-full bg-black border border-zinc-700 rounded p-2 text-white text-xs">
+          </div>
+          <div>
+            <label class="text-[10px] text-zinc-400 uppercase block mb-1">Target Floor</label>
+            <input type="number" id="floorInput3d" value="4" class="w-full bg-black border border-zinc-700 rounded p-2 text-white text-xs">
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2">
+          <div>
+            <label class="text-[10px] text-zinc-400 uppercase block mb-1">Target Unit</label>
+            <input type="text" id="unitInput3d" value="Room 405" class="w-full bg-black border border-zinc-700 rounded p-2 text-white text-xs">
+          </div>
+          <div>
+            <label class="text-[10px] text-zinc-400 uppercase block mb-1">Width (meters)</label>
+            <input type="number" id="widthInput3d" value="40" class="w-full bg-black border border-zinc-700 rounded p-2 text-white text-xs">
+          </div>
+        </div>
+
+        <div>
+          <label class="text-[10px] text-zinc-400 uppercase block mb-1">Optional 2D Floorplan PNG/JPG</label>
+          <input type="file" id="floorplanFile3d" accept="image/*" class="w-full text-[10px] text-zinc-400">
+        </div>
+
+        <label class="flex items-center justify-between text-zinc-300 cursor-pointer pt-1">
+          <span>Exploded Multi-Floor View</span>
+          <input type="checkbox" id="explodedCheck" onchange="rebuildThreeScene()" class="accent-emerald-400">
+        </label>
+
+        <button onclick="load3DScene()" class="w-full py-2 bg-white hover:bg-zinc-200 text-black font-bold uppercase tracking-wider text-xs rounded transition">
+          Rebuild 3D Blueprint
+        </button>
+      </div>
+
+      <!-- CHATGPT ASTRA (GPT-6.3) & BLENDER BPY GENERATOR -->
+      <div class="tech-panel p-4 space-y-3 font-mono text-xs">
+        <div class="text-xs font-bold tracking-widest text-white uppercase border-b border-zinc-800 pb-2 flex justify-between items-center">
+          <span>🤖 GPT-6.3 Astra 3D Studio</span>
+          <span class="text-[10px] text-purple-300 bg-purple-950/60 px-2 py-0.5 rounded border border-purple-800">GPT-6.3</span>
+        </div>
+
+        <div>
+          <label class="text-[10px] text-zinc-400 uppercase block mb-1">OpenAI API Key (Optional, session-only)</label>
+          <input type="password" id="astraApiKey" placeholder="sk-... (leave blank for local compiler + prompt)" class="w-full bg-black border border-zinc-700 rounded p-2 text-white text-xs">
+        </div>
+
+        <div>
+          <label class="text-[10px] text-zinc-400 uppercase block mb-1">Astra 3D Object / Animation Prompt</label>
+          <textarea id="astraInstruction" rows="2" class="w-full bg-black border border-zinc-700 rounded p-2 text-white text-[11px]" placeholder="e.g. Add CCTV camera coverage cones at lobby gate, security barrier, and animated search drone"></textarea>
+        </div>
+
+        <button onclick="generateWithAstra()" id="btnAstraGen" class="w-full py-2 bg-purple-600 hover:bg-purple-500 text-white font-bold uppercase tracking-wider text-xs rounded transition shadow">
+          Generate 3D Objects via Astra 6.3
+        </button>
+
+        <div id="astraStatusBox" class="hidden p-2 rounded bg-black/80 border border-zinc-700 text-[10px] text-zinc-300 leading-snug"></div>
+
+        <div class="grid grid-cols-2 gap-2 pt-1 border-t border-zinc-800">
+          <button onclick="downloadBlenderScript()" class="py-1.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-600 text-zinc-200 rounded text-[10px] font-bold">
+            ⬇ Blender .py (bpy)
+          </button>
+          <button onclick="copyAstraPrompt()" class="py-1.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-600 text-zinc-200 rounded text-[10px] font-bold">
+            📋 Copy Astra Prompt
+          </button>
+        </div>
+      </div>
+
+    </div>
+
+    <!-- CENTER 3D WEBGL VIEWPORT (Col 4-9) -->
+    <div class="col-span-12 lg:col-span-6 flex flex-col gap-4">
+      <div class="tech-panel relative rounded-lg overflow-hidden h-[660px] flex flex-col">
+
+        <!-- Floating 3D Mode Switcher -->
+        <div class="absolute top-3 left-3 right-3 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
+          <div class="bg-black/95 border border-zinc-700 px-3 py-1.5 rounded flex items-center gap-2 pointer-events-auto font-mono text-xs">
+            <span class="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
+            <span class="text-white font-bold" id="viewportTitle">3D INDOOR BLUEPRINT</span>
+          </div>
+          <div class="flex gap-1.5 bg-black/95 border border-zinc-700 p-1 rounded pointer-events-auto font-mono text-[11px]">
+            <button onclick="setViewMode('BLUEPRINT')" id="modeBtnBlueprint" class="px-2.5 py-1 bg-white text-black rounded font-bold">🏢 Blueprint 3D</button>
+            <button onclick="setViewMode('SECTOR')" id="modeBtnSector" class="px-2.5 py-1 bg-zinc-900 text-zinc-300 hover:text-white rounded font-bold">🌐 Sector &amp; Transit</button>
+            <button onclick="setViewMode('NODES')" id="modeBtnNodes" class="px-2.5 py-1 bg-zinc-900 text-zinc-300 hover:text-white rounded font-bold">🧠 System Nodes 3D</button>
+          </div>
+        </div>
+
+        <!-- Three.js Canvas Mount -->
+        <div id="threeContainer" class="w-full h-full bg-[#030305]"></div>
+
+        <!-- Bottom Legend -->
+        <div class="absolute bottom-3 left-3 right-3 z-20 flex flex-wrap items-center justify-between gap-2 bg-black/90 border border-zinc-800 px-3 py-2 rounded font-mono text-[10px] text-zinc-300 pointer-events-none">
+          <div class="flex flex-wrap gap-3">
+            <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-red-500 inline-block"></span> Target Room</span>
+            <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-emerald-400 inline-block"></span> A* Escape Route</span>
+            <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-sky-400 inline-block"></span> MILP Volunteers</span>
+            <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-amber-400 inline-block"></span> Exits / Chokepoints</span>
+          </div>
+          <span class="text-zinc-500">Drag: Orbit &bull; Scroll: Zoom &bull; Click Object: Inspect</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- RIGHT INSPECTOR & LIVE NODES INVENTORY (Col 10-12) -->
+    <div class="col-span-12 lg:col-span-3 flex flex-col gap-4">
+
+      <div class="tech-panel p-4 space-y-2.5 font-mono text-xs">
+        <div class="text-xs font-bold tracking-widest text-white uppercase border-b border-zinc-800 pb-2">
+          🔍 3D Object Inspector
+        </div>
+        <div id="inspectorBox" class="bg-black/80 border border-zinc-800 p-3 rounded text-[11px] text-zinc-300 space-y-1">
+          Click any 3D wall, target beacon, exit gate, volunteer unit, or system node in the viewport to inspect live coordinates and metrics.
+        </div>
+      </div>
+
+      <div class="tech-panel p-4 space-y-2.5 font-mono text-xs">
+        <div class="text-xs font-bold tracking-widest text-white uppercase border-b border-zinc-800 pb-2 flex justify-between items-center">
+          <span>🧱 Active 3D Entities</span>
+          <span id="entityCountBadge" class="text-[10px] text-emerald-400 bg-emerald-950/60 px-2 py-0.5 rounded border border-emerald-800">0 NODES</span>
+        </div>
+        <div id="entityFeed" class="max-h-[420px] overflow-y-auto space-y-1.5 pr-1"></div>
+      </div>
+
+    </div>
+  </main>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+    const API_BASE = (window.location.origin && !window.location.origin.startsWith("file"))
+      ? `${window.location.origin}/api/v1`
+      : "http://127.0.0.1:8000/api/v1";
+
+    let currentSceneData = null;
+    let currentViewMode = "BLUEPRINT";
+    const animatedItems = [];
+    const clickableMeshes = [];
+
+    // --- THREE.JS SCENE SETUP ---
+    const container = document.getElementById('threeContainer');
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x040407);
+    scene.fog = new THREE.FogExp2(0x040407, 0.0045);
+
+    const camera = new THREE.PerspectiveCamera(50, container.clientWidth / Math.max(1, container.clientHeight), 0.1, 600);
+    camera.position.set(34, 28, 36);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(container.clientWidth, container.clientHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    container.appendChild(renderer.domElement);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.06;
+
+    // Lighting
+    scene.add(new THREE.AmbientLight(0xffffff, 0.65));
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.15);
+    dirLight.position.set(30, 50, 25);
+    scene.add(dirLight);
+    const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.45);
+    rimLight.position.set(-30, 20, -30);
+    scene.add(rimLight);
+
+    const rootGroup = new THREE.Group();
+    scene.add(rootGroup);
+
+    const gridHelper = new THREE.GridHelper(160, 40, 0x27272a, 0x141418);
+    scene.add(gridHelper);
+
+    // Resize handling
+    window.addEventListener('resize', () => {
+      const w = container.clientWidth, h = Math.max(1, container.clientHeight);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+    });
+
+    // Raycaster click inspector
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    renderer.domElement.addEventListener('pointerdown', (e) => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const hits = raycaster.intersectObjects(clickableMeshes, false);
+      if (hits.length > 0) {
+        const info = hits[0].object.userData || {};
+        document.getElementById('inspectorBox').innerHTML = `
+          <div class="text-white font-bold text-xs">${info.title || 'Entity'}</div>
+          <div class="text-emerald-400 text-[10px]">${info.kind || '3D_NODE'}</div>
+          <div class="text-zinc-300 text-[11px] pt-1">${info.detail || ''}</div>
+        `;
+      }
+    });
+
+    function clearGroup(grp) {
+      while (grp.children.length > 0) grp.remove(grp.children[0]);
+      animatedItems.length = 0;
+      clickableMeshes.length = 0;
+    }
+
+    function registerClickable(mesh, title, kind, detail) {
+      mesh.userData = { title, kind, detail };
+      clickableMeshes.push(mesh);
+    }
+
+    function buildBlueprint3D(data) {
+      const b = data.building;
+      const exploded = document.getElementById('explodedCheck').checked;
+      const floorStep = exploded ? b.floor_height_m * 1.9 : b.floor_height_m;
+      const targetFloor = b.target_floor;
+
+      // 1. Multi-floor slabs (Ground -> Target Floor)
+      for (let f = 0; f <= Math.max(targetFloor, b.total_floors - 1); f++) {
+        const isTarget = f === targetFloor;
+        const slab = new THREE.Mesh(
+          new THREE.BoxGeometry(b.width_m, 0.16, b.height_m),
+          new THREE.MeshStandardMaterial({
+            color: isTarget ? 0x18181b : 0x09090b,
+            transparent: true,
+            opacity: isTarget ? 0.92 : 0.35,
+            roughness: 0.7,
+          })
+        );
+        slab.position.set(0, f * floorStep, 0);
+        rootGroup.add(slab);
+
+        const edges = new THREE.LineSegments(
+          new THREE.EdgesGeometry(new THREE.BoxGeometry(b.width_m, 0.16, b.height_m)),
+          new THREE.LineBasicMaterial({ color: isTarget ? 0x34d399 : 0x3f3f46 })
+        );
+        edges.position.copy(slab.position);
+        rootGroup.add(edges);
+      }
+
+      // 2. Extruded 3D Walls on Target Floor from OpenCV occupancy grid
+      const wallH = b.floor_height_m * 0.85;
+      const wallY = targetFloor * floorStep + wallH / 2 + 0.08;
+      const wallMat = new THREE.MeshStandardMaterial({ color: 0x52525b, roughness: 0.5, metalness: 0.25 });
+      (b.wall_boxes || []).forEach((wb, i) => {
+        const wall = new THREE.Mesh(new THREE.BoxGeometry(wb.w, wallH, wb.d), wallMat);
+        wall.position.set(wb.x, wallY, wb.z);
+        rootGroup.add(wall);
+        if (i < 40) registerClickable(wall, `Structural Wall #${i + 1}`, "OPENCV_WALL", `Center (${wb.x}m, ${wb.z}m) | Size ${wb.w}m × ${wb.d}m`);
+      });
+
+      // 3. Target Unit Pulsing Red Beacon
+      const t3 = b.target_3d;
+      const ty = targetFloor * floorStep + 1.1;
+      const targetMesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.65, 0.65, 2.0, 20),
+        new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0x991b1b, emissiveIntensity: 0.9 })
+      );
+      targetMesh.position.set(t3.x, ty, t3.z);
+      rootGroup.add(targetMesh);
+      registerClickable(targetMesh, t3.label, "TARGET_UNIT", `Floor ${targetFloor} (${t3.x}m, ${t3.z}m) — P1 Primary Breach Target`);
+      animatedItems.push({ type: "PULSE", mesh: targetMesh, baseY: ty });
+
+      // 4. Exits & Animated A* Escape Routes
+      (b.escape_paths || []).forEach((ep, idx) => {
+        const exMesh = new THREE.Mesh(
+          new THREE.BoxGeometry(1.4, 2.4, 1.4),
+          new THREE.MeshStandardMaterial({ color: ep.is_primary ? 0x10b981 : 0xf59e0b, emissive: ep.is_primary ? 0x065f46 : 0x78350f })
+        );
+        exMesh.position.set(ep.x, 1.2, ep.z);
+        rootGroup.add(exMesh);
+        registerClickable(exMesh, ep.exit_name, "EXIT_CHOKEPOINT", `A* Corridor Dist: ${ep.distance_m}m | Seal Priority #${idx + 1}`);
+
+        if (ep.points_3d && ep.points_3d.length >= 2) {
+          const vecs = ep.points_3d.map((p, pIdx) => {
+            const py = (pIdx === ep.points_3d.length - 1 && targetFloor > 0) ? 0.35 : (targetFloor * floorStep + 0.35);
+            return new THREE.Vector3(p[0], py, p[2]);
+          });
+          const curve = new THREE.CatmullRomCurve3(vecs);
+          const tube = new THREE.Mesh(
+            new THREE.TubeGeometry(curve, 36, ep.is_primary ? 0.22 : 0.14, 8, false),
+            new THREE.MeshStandardMaterial({
+              color: ep.is_primary ? 0x34d399 : 0xfbbf24,
+              emissive: ep.is_primary ? 0x059669 : 0x92400e,
+            })
+          );
+          rootGroup.add(tube);
+
+          // Moving subject escape pulse orb along primary A* route
+          if (ep.is_primary) {
+            const orb = new THREE.Mesh(
+              new THREE.SphereGeometry(0.45, 16, 16),
+              new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xef4444, emissiveIntensity: 1.0 })
+            );
+            rootGroup.add(orb);
+            animatedItems.push({ type: "CURVE_RUNNER", mesh: orb, curve, speed: 0.18 });
+          }
+        }
+      });
+
+      // 5. Animated PuLP MILP Volunteers moving toward intercept points
+      (data.volunteers_3d || []).forEach((v, idx) => {
+        const vMesh = new THREE.Mesh(
+          new THREE.ConeGeometry(0.6, 1.8, 12),
+          new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0369a1 })
+        );
+        const startV = new THREE.Vector3(v.start_3d[0], 0.9, v.start_3d[2]);
+        const endY = v.role_type === "TARGET_SWEEP" ? (targetFloor * floorStep + 0.9) : 0.9;
+        const endV = new THREE.Vector3(v.dest_3d[0], endY, v.dest_3d[2]);
+        vMesh.position.copy(startV);
+        rootGroup.add(vMesh);
+        registerClickable(vMesh, v.name, `VOLUNTEER (${v.role_type})`, `Specialty: ${v.specialty} | MILP ETA: ${v.eta_sec ?? '--'}s`);
+        animatedItems.push({ type: "PATROL", mesh: vMesh, start: startV, end: endV, phase: idx * 0.22 });
+      });
+
+      // 6. Any Custom GPT-6.3 Astra Generated Objects
+      (data.custom_astra_objects || []).forEach((obj) => {
+        const col = new THREE.Color(obj.color || "#c084fc");
+        const m = new THREE.Mesh(
+          new THREE.BoxGeometry(obj.w || 1.2, obj.h || 1.2, obj.d || 1.2),
+          new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 0.35 })
+        );
+        m.position.set(obj.x || 0, obj.y || 2, obj.z || 0);
+        rootGroup.add(m);
+        registerClickable(m, obj.name || "Astra 3D Object", `ASTRA (${obj.type || 'CUSTOM'})`, JSON.stringify(obj));
+      });
+
+      camera.position.set(b.width_m * 0.85, Math.max(24, targetFloor * floorStep + 16), b.height_m * 1.45);
+      controls.target.set(0, targetFloor * floorStep * 0.5, 0);
+    }
+
+    function buildSector3D(data) {
+      // LKP Pillar
+      const lkp = new THREE.Mesh(
+        new THREE.CylinderGeometry(1.2, 1.2, 8, 24),
+        new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0x38bdf8, emissiveIntensity: 0.5 })
+      );
+      lkp.position.set(0, 4, 0);
+      rootGroup.add(lkp);
+      registerClickable(lkp, `LKP: ${data.case.lkp}`, "LAST_KNOWN_POSITION", `Case: ${data.case.name} (${data.case.id})`);
+
+      // Tobler walking ring
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(24, 24.8, 64),
+        new THREE.MeshBasicMaterial({ color: 0xe4e4e7, side: THREE.DoubleSide })
+      );
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.y = 0.1;
+      rootGroup.add(ring);
+
+      // Tip pillars
+      (data.sector_tips_3d || []).forEach((t) => {
+        const isHigh = t.triage_status === "ACTIONABLE" || t.triage_status === "VERIFIED_TRUE";
+        const isQuar = t.triage_status === "QUARANTINED" || t.triage_status === "CONFIRMED_FALSE";
+        const color = isHigh ? 0xef4444 : (isQuar ? 0x52525b : 0xf59e0b);
+        const h = Math.max(2, (t.credibility || 20) / 10);
+        const pillar = new THREE.Mesh(
+          new THREE.BoxGeometry(1.6, h, 1.6),
+          new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.35 })
+        );
+        pillar.position.set(t.x, h / 2, t.z);
+        rootGroup.add(pillar);
+        registerClickable(pillar, `${t.id} (${t.triage_status})`, "TIP_SIGNAL", `Credibility: ${t.credibility}% | FP Risk: ${t.fp_risk}% | By: ${t.source}`);
+      });
+
+      // Railway & FASTag Nodes
+      (data.transit_nodes_3d || []).forEach((n) => {
+        const isRail = n.kind === "RAILWAY";
+        const mesh = new THREE.Mesh(
+          isRail ? new THREE.OctahedronGeometry(1.6) : new THREE.ConeGeometry(1.8, 3.6, 4),
+          new THREE.MeshStandardMaterial({ color: isRail ? 0x38bdf8 : 0xf59e0b, emissive: isRail ? 0x075985 : 0x78350f })
+        );
+        mesh.position.set(n.x, 2.5, n.z);
+        rootGroup.add(mesh);
+        registerClickable(mesh, n.name, n.kind, `Status: ${n.status || n.state}`);
+        animatedItems.push({ type: "SPIN", mesh });
+      });
+
+      camera.position.set(0, 48, 68);
+      controls.target.set(0, 2, 0);
+    }
+
+    function buildSystemNodes3D(data) {
+      const nodes = data.system_nodes_3d || [];
+      const posMap = {};
+      nodes.forEach((n) => {
+        const mesh = new THREE.Mesh(
+          new THREE.BoxGeometry(7, 2.8, 4.5),
+          new THREE.MeshStandardMaterial({ color: n.color, emissive: n.color, emissiveIntensity: 0.28, roughness: 0.3 })
+        );
+        mesh.position.set(n.x, n.y, n.z);
+        rootGroup.add(mesh);
+        posMap[n.id] = mesh.position.clone();
+        registerClickable(mesh, n.label, `TIER_${n.tier}_MODULE`, `Module ID: ${n.id}`);
+      });
+
+      const edges = [
+        ["INGRESS", "YUNET"], ["INGRESS", "TRIAGE"], ["NLP", "TRIAGE"], ["NLP", "DBSCAN"],
+        ["YUNET", "TRIAGE"], ["DBSCAN", "TRIAGE"], ["TRIAGE", "MATRIX"], ["TRIAGE", "ASTAR"],
+        ["ASTAR", "PULP"], ["TRIAGE", "BSA63"], ["MATRIX", "BSA63"]
+      ];
+      edges.forEach(([a, b], idx) => {
+        if (!posMap[a] || !posMap[b]) return;
+        const curve = new THREE.LineCurve3(posMap[a], posMap[b]);
+        const line = new THREE.Line(
+          new THREE.BufferGeometry().setFromPoints([posMap[a], posMap[b]]),
+          new THREE.LineBasicMaterial({ color: 0x52525b })
+        );
+        rootGroup.add(line);
+
+        const packet = new THREE.Mesh(
+          new THREE.SphereGeometry(0.4, 10, 10),
+          new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0x34d399, emissiveIntensity: 1.0 })
+        );
+        rootGroup.add(packet);
+        animatedItems.push({ type: "CURVE_RUNNER", mesh: packet, curve, speed: 0.35 + (idx % 3) * 0.1 });
+      });
+
+      camera.position.set(0, 22, 46);
+      controls.target.set(0, 8, 0);
+    }
+
+    function rebuildThreeScene() {
+      if (!currentSceneData) return;
+      clearGroup(rootGroup);
+      if (currentViewMode === "BLUEPRINT") buildBlueprint3D(currentSceneData);
+      else if (currentViewMode === "SECTOR") buildSector3D(currentSceneData);
+      else buildSystemNodes3D(currentSceneData);
+
+      document.getElementById('entityCountBadge').innerText = `${clickableMeshes.length} OBJECTS`;
+      const feed = document.getElementById('entityFeed');
+      feed.innerHTML = clickableMeshes.slice(0, 25).map(m => `
+        <div class="p-2 bg-black border border-zinc-800 rounded">
+          <div class="text-white font-bold text-[11px]">${m.userData.title}</div>
+          <div class="text-emerald-400 text-[9px]">${m.userData.kind}</div>
+          <div class="text-zinc-400 text-[10px]">${m.userData.detail}</div>
+        </div>
+      `).join('');
+    }
+    window.rebuildThreeScene = rebuildThreeScene;
+
+    window.setViewMode = function(mode) {
+      currentViewMode = mode;
+      const titles = { BLUEPRINT: "3D INDOOR BLUEPRINT", SECTOR: "3D SECTOR & TRANSIT", NODES: "3D SYSTEM NODES" };
+      document.getElementById('viewportTitle').innerText = titles[mode];
+      ["Blueprint", "Sector", "Nodes"].forEach(k => {
+        const btn = document.getElementById(`modeBtn${k}`);
+        const active = k.toUpperCase() === mode;
+        btn.className = active
+          ? "px-2.5 py-1 bg-white text-black rounded font-bold"
+          : "px-2.5 py-1 bg-zinc-900 text-zinc-300 hover:text-white rounded font-bold";
+      });
+      rebuildThreeScene();
+    };
+
+    // Animation Loop
+    const clock = new THREE.Clock();
+    function animate() {
+      requestAnimationFrame(animate);
+      const t = clock.getElapsedTime();
+      animatedItems.forEach((item) => {
+        if (item.type === "PULSE") {
+          const s = 1.0 + 0.12 * Math.sin(t * 4.0);
+          item.mesh.scale.set(s, 1.0, s);
+          item.mesh.position.y = item.baseY + 0.18 * Math.sin(t * 3.0);
+        } else if (item.type === "CURVE_RUNNER") {
+          const u = (t * item.speed) % 1.0;
+          item.mesh.position.copy(item.curve.getPointAt(u));
+        } else if (item.type === "PATROL") {
+          const u = 0.5 + 0.5 * Math.sin(t * 0.8 + item.phase);
+          item.mesh.position.lerpVectors(item.start, item.end, u);
+        } else if (item.type === "SPIN") {
+          item.mesh.rotation.y = t * 1.1;
+        }
+      });
+      controls.update();
+      renderer.render(scene, camera);
+    }
+    animate();
+
+    // --- API INTEGRATION ---
+    async function bootCases() {
+      try {
+        const res = await fetch(`${API_BASE}/cases`);
+        const data = await res.json();
+        const sel = document.getElementById('caseSelect3d');
+        sel.innerHTML = '';
+        (data.cases || []).forEach(c => {
+          const opt = document.createElement('option');
+          opt.value = c.id;
+          opt.innerText = `[${c.id}] ${c.name} — ${c.lkp}`;
+          sel.appendChild(opt);
+        });
+        if (data.cases && data.cases.length > 0) load3DScene();
+      } catch (e) { console.error("Case load error:", e); }
+    }
+
+    window.load3DScene = async function() {
+      const caseId = document.getElementById('caseSelect3d').value || "CASE-01";
+      const fileInput = document.getElementById('floorplanFile3d');
+      const bldg = document.getElementById('bldgInput3d').value.trim();
+      const flr = parseInt(document.getElementById('floorInput3d').value || "4", 10);
+      const unit = document.getElementById('unitInput3d').value.trim();
+      const widthM = parseFloat(document.getElementById('widthInput3d').value || "40");
+
+      let fpB64 = null;
+      if (fileInput && fileInput.files && fileInput.files[0]) {
+        fpB64 = await new Promise((resolve) => {
+          const r = new FileReader();
+          r.onload = () => resolve(r.result);
+          r.onerror = () => resolve(null);
+          r.readAsDataURL(fileInput.files[0]);
+        });
+      }
+
+      const res = await fetch(`${API_BASE}/cases/${caseId}/3d-scene/astra`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          building_name: bldg,
+          floor_number: flr,
+          target_unit: unit,
+          width_m: widthM,
+          height_m: widthM * 0.6,
+          floorplan_image_b64: fpB64
+        })
+      });
+      const data = await res.json();
+      if (data.scene) {
+        currentSceneData = data.scene;
+        document.getElementById('engineBadge').innerText = currentSceneData.source_engine;
+        rebuildThreeScene();
+      }
+    };
+
+    window.generateWithAstra = async function() {
+      const caseId = document.getElementById('caseSelect3d').value || "CASE-01";
+      const btn = document.getElementById('btnAstraGen');
+      const statusBox = document.getElementById('astraStatusBox');
+      btn.disabled = true;
+      btn.innerText = "Running GPT-6.3 Astra Pipeline...";
+      try {
+        const res = await fetch(`${API_BASE}/cases/${caseId}/3d-scene/astra`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            building_name: document.getElementById('bldgInput3d').value.trim(),
+            floor_number: parseInt(document.getElementById('floorInput3d').value || "4", 10),
+            target_unit: document.getElementById('unitInput3d').value.trim(),
+            width_m: parseFloat(document.getElementById('widthInput3d').value || "40"),
+            height_m: parseFloat(document.getElementById('widthInput3d').value || "40") * 0.6,
+            openai_api_key: document.getElementById('astraApiKey').value.trim() || null,
+            model: "gpt-6.3-astra",
+            custom_instruction: document.getElementById('astraInstruction').value.trim() || null
+          })
+        });
+        const data = await res.json();
+        if (data.scene) {
+          currentSceneData = data.scene;
+          document.getElementById('engineBadge').innerText = currentSceneData.source_engine;
+          statusBox.classList.remove('hidden');
+          statusBox.innerText = currentSceneData.astra_message || currentSceneData.astra_notes || `Status: ${currentSceneData.astra_status}`;
+          rebuildThreeScene();
+        }
+      } catch (e) {
+        statusBox.classList.remove('hidden');
+        statusBox.innerText = "Astra request error: " + e.message;
+      } finally {
+        btn.disabled = false;
+        btn.innerText = "Generate 3D Objects via Astra 6.3";
+      }
+    };
+
+    window.downloadBlenderScript = function() {
+      if (!currentSceneData || !currentSceneData.blender_bpy_script) return;
+      const blob = new Blob([currentSceneData.blender_bpy_script], { type: "text/x-python" });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `sentinel_3d_${(currentSceneData.case.id || 'case').toLowerCase()}.py`;
+      a.click();
+    };
+
+    window.copyAstraPrompt = async function() {
+      if (!currentSceneData || !currentSceneData.astra_prompt) return;
+      await navigator.clipboard.writeText(currentSceneData.astra_prompt);
+      const box = document.getElementById('astraStatusBox');
+      box.classList.remove('hidden');
+      box.innerText = "✓ GPT-6.3 Astra prompt copied to clipboard.";
+    };
+
+    bootCases();
+  </script>
+</body>
+</html>
