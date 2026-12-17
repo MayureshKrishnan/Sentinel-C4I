@@ -163,13 +163,14 @@ class FalsePositiveTriageEngine:
         else:
             uncorroborated_risk = 0.70
 
-        # 7. Dossier Attribute Match (Text + Lightweight CV Attire/Duplicate Frame)
+        # 7. Dossier Attribute Match (Text + Full OpenCV YuNet/SFace Biometric + Attire CV)
         attr_eval = evaluate_dossier_attribute_match(
             msg,
             (indic_parsed or {}).get("extracted_entities") or {},
             case.get("cloth"),
         )
         attribute_conflict_risk = float(attr_eval.get("conflict_risk", 0.0))
+        face_match_bonus = 0.0
         cv = cv_analysis or {}
         if cv.get("has_image"):
             if not cv.get("is_valid_image", True):
@@ -177,7 +178,12 @@ class FalsePositiveTriageEngine:
             elif cv.get("is_duplicate_image"):
                 spam_duplicate_risk = max(spam_duplicate_risk, 0.85)
             else:
-                attribute_conflict_risk = max(attribute_conflict_risk, float(cv.get("attire_conflict_risk", 0.0)))
+                attribute_conflict_risk = max(
+                    attribute_conflict_risk,
+                    float(cv.get("attire_conflict_risk", 0.0)),
+                    float(cv.get("face_conflict_risk", 0.0)),
+                )
+                face_match_bonus = float(cv.get("face_match_bonus", 0.0))
 
         # Weighted False-Positive Risk Score (0 - 100)
         fp_signals = {
@@ -191,6 +197,7 @@ class FalsePositiveTriageEngine:
             "matched_attributes": attr_eval.get("matched_attributes", []),
             "conflicting_colors": attr_eval.get("conflicting_colors", []),
             "cv_summary": cv.get("summary") if cv.get("has_image") else None,
+            "biometric_match": bool((cv.get("biometric") or {}).get("biometric_match")) if cv.get("has_image") else False,
             "req_speed_lkp_kmh": req_speed_lkp,
             "anchor_speed_kmh": anchor_speed_kmh,
             "anchor_note": anchor_note,
@@ -220,8 +227,9 @@ class FalsePositiveTriageEngine:
         specificity_component = specificity_points * 12.0
         attr_bonus = (attr_eval.get("match_score", 0.5) - 0.5) * 8.0
         if cv.get("has_image") and cv.get("is_valid_image") and not cv.get("is_duplicate_image"):
-            attr_bonus += (float(cv.get("attire_match_score", 0.5)) - 0.3) * 8.0
+            attr_bonus += (float(cv.get("attire_match_score", 0.5)) - 0.3) * 8.0 + (face_match_bonus * 24.0)
 
+        biometric_trusted = trusted_signal or (face_match_bonus >= 0.9)
         raw_cred = time_decay_weight * (feasibility_component + source_component + corroboration_component + specificity_component + attr_bonus)
         credibility_score = round(max(0.0, min(100.0, raw_cred - 0.50 * fp_risk_score)), 2)
 
@@ -239,7 +247,7 @@ class FalsePositiveTriageEngine:
         elif fp_risk_score >= quarantine_fp_threshold or credibility_score < 30.0:
             triage_status = "QUARANTINED"
             reason = f"QUARANTINED: High false-positive risk ({fp_risk_score:.0f}%) / low credibility ({credibility_score:.0f}%)"
-        elif credibility_score >= actionable_threshold and (has_independent_corroboration or (not require_distinct) or (trusted_signal and fp_risk_score < 25.0)):
+        elif credibility_score >= actionable_threshold and (has_independent_corroboration or (not require_distinct) or (biometric_trusted and fp_risk_score < 25.0)):
             triage_status = "ACTIONABLE"
             if has_independent_corroboration:
                 reason = f"ACTIONABLE: Corroborated by {distinct_reporters} independent sources in Cluster #{cluster_id}"

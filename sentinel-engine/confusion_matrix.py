@@ -119,3 +119,57 @@ class ConfusionMatrixTracker:
             })
 
         return rows
+
+    def calibrate_triage_weights(self, tips: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """
+        Fits a LogisticRegression model over resolved tips' 7 FP risk signals
+        to learn calibrated weights and recommend the optimal F1 threshold.
+        """
+        signal_keys = [
+            "impossible_travel_lkp",
+            "impossible_travel_anchor",
+            "spam_duplicate_risk",
+            "staleness_risk",
+            "low_specificity_risk",
+            "uncorroborated_risk",
+            "attribute_conflict_risk",
+        ]
+        resolved = [t for t in tips if (t.get("ground_truth") or "").upper() in ("TRUE", "FALSE")]
+        X, y = [], []
+        for t in resolved:
+            sig = t.get("fp_signals") or {}
+            X.append([float(sig.get(k, 0.0)) for k in signal_keys])
+            y.append(1 if (t.get("ground_truth") or "").upper() == "TRUE" else 0)
+
+        if len(set(y)) < 2 or len(y) < 4:
+            return {
+                "calibrated": False,
+                "reason": "Need at least 4 resolved tips with both TRUE and FALSE outcomes for logistic calibration.",
+                "sample_count": len(y),
+            }
+
+        import numpy as np
+        from sklearn.linear_model import LogisticRegression
+
+        clf = LogisticRegression(max_iter=500, class_weight="balanced")
+        clf.fit(np.array(X), np.array(y))
+        probs = clf.predict_proba(np.array(X))[:, 1]
+        best_thresh = 70
+        best_f1 = -1.0
+        for row in self.simulate_threshold_tradeoffs(tips, thresholds=[40, 50, 60, 70, 80, 90]):
+            p, r = row["precision_pct"], row["recall_pct"]
+            f1 = (2 * p * r / (p + r)) if (p + r) > 0 else 0.0
+            if f1 > best_f1:
+                best_f1 = f1
+                best_thresh = row["threshold"]
+
+        weights = {k: round(float(w), 4) for k, w in zip(signal_keys, clf.coef_[0])}
+        return {
+            "calibrated": True,
+            "sample_count": len(y),
+            "intercept": round(float(clf.intercept_[0]), 4),
+            "learned_signal_coefficients": weights,
+            "recommended_actionable_threshold": best_thresh,
+            "mean_true_prob_pct": round(float(np.mean(probs[np.array(y) == 1])) * 100.0, 1),
+            "mean_false_prob_pct": round(float(np.mean(probs[np.array(y) == 0])) * 100.0, 1),
+        }

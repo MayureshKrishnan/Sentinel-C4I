@@ -1,28 +1,40 @@
 """
-Sentinel Lightweight Computer Vision Engine (Pillow + NumPy).
-Provides perceptual dHash duplicate-frame detection, RGB->HSV dominant attire
-color matching against case dossiers, and optional reference-frame similarity.
+Sentinel Full Neural Computer Vision & Biometrics Engine (OpenCV YuNet + SFace ONNX).
+Performs:
+1. CNN Face Detection (YuNet) & 5-point facial landmark alignment
+2. Deep Biometric Face Recognition (SFace 128-D cosine & L2 matching)
+3. Face-anchored torso HSV attire color verification against case dossier
+4. 64-bit perceptual dHash duplicate/spam frame detection
 """
 
 import base64
-import io
+import os
 from typing import Any, Dict, List, Optional, Tuple
+import cv2
 import numpy as np
-from PIL import Image
+
+MODELS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models")
+YUNET_PATH = os.path.join(MODELS_DIR, "face_detection_yunet_2023mar.onnx")
+SFACE_PATH = os.path.join(MODELS_DIR, "face_recognition_sface_2021dec.onnx")
+
+SFACE_COSINE_THRESHOLD = 0.363
+SFACE_L2_THRESHOLD = 1.128
 
 
-def _decode_image(image_b64: str) -> Image.Image:
+def decode_bgr_image(image_b64: str) -> np.ndarray:
     payload = image_b64.split(",", 1)[-1].strip()
     raw = base64.b64decode(payload, validate=True)
-    img = Image.open(io.BytesIO(raw)).convert("RGB")
+    arr = np.frombuffer(raw, dtype=np.uint8)
+    img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    if img is None:
+        raise ValueError("Unable to decode image bytes")
     return img
 
 
-def compute_dhash(img: Image.Image, hash_size: int = 8) -> str:
-    """64-bit perceptual difference hash for duplicate/re-encoded frame detection."""
-    gray = img.convert("L").resize((hash_size + 1, hash_size), Image.Resampling.BILINEAR)
-    arr = np.asarray(gray, dtype=np.int16)
-    diff = arr[:, 1:] > arr[:, :-1]
+def compute_dhash(img_bgr: np.ndarray, hash_size: int = 8) -> str:
+    gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
+    resized = cv2.resize(gray, (hash_size + 1, hash_size), interpolation=cv2.INTER_AREA)
+    diff = resized[:, 1:] > resized[:, :-1]
     bits = "".join("1" if b else "0" for b in diff.flatten())
     return f"{int(bits, 2):016x}"
 
@@ -33,89 +45,130 @@ def hamming_distance_hex(h1: str, h2: str) -> int:
     return (int(h1, 16) ^ int(h2, 16)).bit_count()
 
 
-def _rgb_to_hsv_np(rgb: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    arr = rgb.astype(np.float32) / 255.0
-    r, g, b = arr[..., 0], arr[..., 1], arr[..., 2]
-    cmax = np.max(arr, axis=-1)
-    cmin = np.min(arr, axis=-1)
-    delta = cmax - cmin
+def extract_dominant_attire_colors(img_bgr: np.ndarray, face_box: Optional[Tuple[int, int, int, int]] = None) -> List[str]:
+    """Extract dominant garment colors from face-anchored torso crop (or center crop if back-view)."""
+    h_img, w_img = img_bgr.shape[:2]
+    if face_box is not None:
+        fx, fy, fw, fh = face_box
+        y1 = min(h_img - 1, max(0, int(fy + fh * 1.1)))
+        y2 = min(h_img, max(y1 + 8, int(fy + fh * 3.8)))
+        x1 = min(w_img - 1, max(0, int(fx - fw * 0.6)))
+        x2 = min(w_img, max(x1 + 8, int(fx + fw * 1.6)))
+        crop = img_bgr[y1:y2, x1:x2]
+    else:
+        crop = img_bgr[int(h_img * 0.25):int(h_img * 0.85), int(w_img * 0.22):int(w_img * 0.78)]
 
-    h = np.zeros_like(cmax)
-    mask = delta > 1e-5
-    rm = mask & (cmax == r)
-    gm = mask & (cmax == g)
-    bm = mask & (cmax == b)
-    h[rm] = ((g[rm] - b[rm]) / delta[rm]) % 6.0
-    h[gm] = ((b[gm] - r[gm]) / delta[gm]) + 2.0
-    h[bm] = ((r[bm] - g[bm]) / delta[bm]) + 4.0
-    h_deg = h * 60.0
+    if crop.size == 0:
+        crop = img_bgr
 
-    s = np.where(cmax > 1e-5, delta / np.maximum(cmax, 1e-5), 0.0)
-    v = cmax
-    return h_deg, s, v
+    hsv = cv2.cvtColor(cv2.resize(crop, (96, 96)), cv2.COLOR_BGR2HSV)
+    h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]  # OpenCV H: 0..179, S/V: 0..255
+    total = crop_area = 96 * 96
 
-
-def extract_dominant_attire_colors(img: Image.Image) -> List[str]:
-    """Extracts dominant clothing colors from the center torso/body crop via HSV rules."""
-    resized = img.resize((96, 96), Image.Resampling.BILINEAR)
-    arr = np.asarray(resized)
-    # Focus on central 60% width, middle-to-lower 65% height (subject torso/attire zone)
-    crop = arr[22:86, 20:76, :]
-    h, s, v = _rgb_to_hsv_np(crop)
-
-    total = crop.shape[0] * crop.shape[1]
-    counts: Dict[str, int] = {
-        "Black": int(np.sum(v < 0.20)),
-        "White": int(np.sum((s < 0.18) & (v > 0.78))),
-        "Grey": int(np.sum((s < 0.18) & (v >= 0.20) & (v <= 0.78))),
-        "Red": int(np.sum((s >= 0.28) & (v >= 0.20) & ((h < 18) | (h >= 335)))),
-        "Brown": int(np.sum((s >= 0.22) & (v >= 0.15) & (v < 0.55) & (h >= 18) & (h < 42))),
-        "Yellow": int(np.sum((s >= 0.28) & (v >= 0.45) & (h >= 42) & (h < 72))),
-        "Green": int(np.sum((s >= 0.22) & (v >= 0.18) & (h >= 72) & (h < 165))),
-        "Blue": int(np.sum((s >= 0.22) & (v >= 0.18) & (h >= 165) & (h < 258))),
+    counts = {
+        "Black": int(np.sum(v < 52)),
+        "White": int(np.sum((s < 45) & (v > 195))),
+        "Grey": int(np.sum((s < 45) & (v >= 52) & (v <= 195))),
+        "Red": int(np.sum((s >= 70) & (v >= 50) & ((h < 10) | (h >= 165)))),
+        "Brown": int(np.sum((s >= 55) & (v >= 40) & (v < 145) & (h >= 10) & (h < 22))),
+        "Yellow": int(np.sum((s >= 70) & (v >= 110) & (h >= 22) & (h < 36))),
+        "Green": int(np.sum((s >= 55) & (v >= 45) & (h >= 36) & (h < 84))),
+        "Blue": int(np.sum((s >= 55) & (v >= 45) & (h >= 84) & (h < 132))),
     }
     sorted_colors = sorted(counts.items(), key=lambda x: x[1], reverse=True)
     return [c for c, cnt in sorted_colors if (cnt / max(1, total)) >= 0.14][:3]
 
 
-def _hsv_histogram_descriptor(img: Image.Image) -> np.ndarray:
-    resized = img.resize((64, 64), Image.Resampling.BILINEAR)
-    arr = np.asarray(resized)
-    h, s, v = _rgb_to_hsv_np(arr)
-    # 12 hue bins + 4 saturation bins + 4 value bins concatenated
-    h_hist, _ = np.histogram(h.flatten(), bins=12, range=(0.0, 360.0))
-    s_hist, _ = np.histogram(s.flatten(), bins=4, range=(0.0, 1.0))
-    v_hist, _ = np.histogram(v.flatten(), bins=4, range=(0.0, 1.0))
-    vec = np.concatenate([h_hist, s_hist, v_hist]).astype(np.float32)
-    norm = np.linalg.norm(vec)
-    return vec / norm if norm > 1e-6 else vec
-
-
 class VisionCVEngine:
+    def __init__(self):
+        self._has_models = os.path.exists(YUNET_PATH) and os.path.exists(SFACE_PATH)
+        self._recognizer = None
+        if self._has_models:
+            self._recognizer = cv2.FaceRecognizerSF.create(SFACE_PATH, "")
+
+    def _detect_faces(self, img_bgr: np.ndarray) -> Optional[np.ndarray]:
+        if not self._has_models:
+            return None
+        h, w = img_bgr.shape[:2]
+        # Scale down overly large images for fast deterministic inference
+        scale = 1.0
+        proc = img_bgr
+        if max(h, w) > 960:
+            scale = 960.0 / max(h, w)
+            proc = cv2.resize(img_bgr, (int(w * scale), int(h * scale)))
+        ph, pw = proc.shape[:2]
+        detector = cv2.FaceDetectorYN.create(YUNET_PATH, "", (pw, ph), score_threshold=0.55, nms_threshold=0.3)
+        _, faces = detector.detect(proc)
+        if faces is None or len(faces) == 0:
+            return None
+        if scale != 1.0:
+            faces[:, :14] = faces[:, :14] / scale
+        return faces
+
+    def extract_face_embedding(self, image_b64: str) -> Dict[str, Any]:
+        """Detects highest-confidence face via YuNet and returns its 128-D SFace embedding."""
+        img_bgr = decode_bgr_image(image_b64)
+        faces = self._detect_faces(img_bgr)
+        if faces is None or len(faces) == 0 or self._recognizer is None:
+            return {"face_detected": False, "face_count": 0, "embedding": None}
+
+        # Pick highest-confidence face (column 14 is detection score)
+        best_idx = int(np.argmax(faces[:, 14]))
+        best_face = faces[best_idx]
+        aligned = self._recognizer.alignCrop(img_bgr, best_face)
+        feat = self._recognizer.feature(aligned).flatten().tolist()
+        return {
+            "face_detected": True,
+            "face_count": int(len(faces)),
+            "confidence": round(float(best_face[14]), 3),
+            "bbox": [int(v) for v in best_face[:4]],
+            "embedding": feat,
+        }
+
+    def match_face_embeddings(self, emb_a: List[float], emb_b: List[float]) -> Dict[str, Any]:
+        a = np.asarray(emb_a, dtype=np.float32).reshape(1, -1)
+        b = np.asarray(emb_b, dtype=np.float32).reshape(1, -1)
+        if self._recognizer is not None:
+            cos_sim = float(self._recognizer.match(a, b, cv2.FaceRecognizerSF_FR_COSINE))
+            l2_dist = float(self._recognizer.match(a, b, cv2.FaceRecognizerSF_FR_NORM_L2))
+        else:
+            na = a / max(1e-6, np.linalg.norm(a))
+            nb = b / max(1e-6, np.linalg.norm(b))
+            cos_sim = float(np.dot(na.flatten(), nb.flatten()))
+            l2_dist = float(np.linalg.norm(na - nb))
+
+        is_match = (cos_sim >= SFACE_COSINE_THRESHOLD) and (l2_dist <= SFACE_L2_THRESHOLD)
+        return {
+            "cosine_similarity": round(cos_sim, 4),
+            "l2_distance": round(l2_dist, 4),
+            "biometric_match": is_match,
+            "match_confidence_pct": round(max(0.0, min(100.0, (cos_sim / 0.60) * 100.0)), 1),
+        }
+
     def analyze_tip_image(
         self,
         image_b64: Optional[str],
         case_cloth: Optional[str] = None,
         existing_dhashes: Optional[List[str]] = None,
         ref_image_b64: Optional[str] = None,
+        ref_embedding: Optional[List[float]] = None,
     ) -> Dict[str, Any]:
         if not image_b64:
             return {"has_image": False}
 
         try:
-            img = _decode_image(image_b64)
+            img_bgr = decode_bgr_image(image_b64)
         except Exception as e:
             return {
                 "has_image": True,
                 "is_valid_image": False,
                 "error": f"Invalid image payload: {e}",
-                "cv_risk_penalty": 0.4,
+                "cv_risk_penalty": 0.45,
             }
 
-        w, h_px = img.size
-        arr_gray = np.asarray(img.convert("L"), dtype=np.float32)
-        std_dev = float(np.std(arr_gray))
-        if w < 16 or h_px < 16 or std_dev < 3.0:
+        h_px, w = img_bgr.shape[:2]
+        gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
+        if w < 24 or h_px < 24 or float(np.std(gray)) < 3.0:
             return {
                 "has_image": True,
                 "is_valid_image": False,
@@ -123,10 +176,31 @@ class VisionCVEngine:
                 "cv_risk_penalty": 0.55,
             }
 
-        dhash = compute_dhash(img)
+        dhash = compute_dhash(img_bgr)
         dup_match = any(hamming_distance_hex(dhash, old) <= 5 for old in (existing_dhashes or []) if old)
 
-        dominant_colors = extract_dominant_attire_colors(img)
+        # 1. Neural Face Detection + SFace Biometric Embedding
+        tip_face = self.extract_face_embedding(image_b64)
+        face_box = tuple(tip_face["bbox"]) if tip_face.get("face_detected") else None
+
+        # Compare against case reference embedding (or extract from ref_image_b64 if needed)
+        target_ref_emb = ref_embedding
+        if target_ref_emb is None and ref_image_b64:
+            ref_face = self.extract_face_embedding(ref_image_b64)
+            target_ref_emb = ref_face.get("embedding")
+
+        biometric_result = None
+        face_conflict_risk = 0.0
+        face_match_bonus = 0.0
+        if tip_face.get("face_detected") and target_ref_emb:
+            biometric_result = self.match_face_embeddings(tip_face["embedding"], target_ref_emb)
+            if biometric_result["biometric_match"]:
+                face_match_bonus = 1.0
+            elif biometric_result["cosine_similarity"] < 0.22:
+                face_conflict_risk = 0.85
+
+        # 2. Face-Anchored Torso Attire Color Matching
+        dominant_colors = extract_dominant_attire_colors(img_bgr, face_box=face_box)
         cloth_l = (case_cloth or "").lower()
         color_aliases = {
             "Blue": ("blue", "navy", "denim"),
@@ -143,39 +217,41 @@ class VisionCVEngine:
 
         if dossier_colors:
             attire_match_score = round(min(1.0, len(matched_colors) / len(dossier_colors) + (0.2 if matched_colors else 0.0)), 2)
-            attire_conflict_risk = 0.0 if matched_colors else 0.45
+            attire_conflict_risk = 0.0 if matched_colors else 0.40
         else:
             attire_match_score = 0.5
             attire_conflict_risk = 0.0
 
-        visual_similarity_pct = None
-        if ref_image_b64:
-            try:
-                ref_img = _decode_image(ref_image_b64)
-                v1 = _hsv_histogram_descriptor(img)
-                v2 = _hsv_histogram_descriptor(ref_img)
-                visual_similarity_pct = round(float(np.clip(np.dot(v1, v2), 0.0, 1.0)) * 100.0, 1)
-            except Exception:
-                visual_similarity_pct = None
+        parts = []
+        if tip_face.get("face_detected"):
+            parts.append(f"YuNet Face ({tip_face['confidence']*100:.0f}%)")
+        else:
+            parts.append("No Frontal Face")
 
-        summary = f"CV Colors: {', '.join(dominant_colors) or 'Neutral'}"
-        if matched_colors:
-            summary += f" | Matches Dossier ({', '.join(matched_colors)})"
-        elif dossier_colors:
-            summary += f" | Dossier expects {', '.join(dossier_colors)}"
+        if biometric_result:
+            tag = "SFace BIOMETRIC MATCH" if biometric_result["biometric_match"] else "SFace MISMATCH"
+            parts.append(f"{tag} (cos={biometric_result['cosine_similarity']})")
+
+        parts.append(f"Attire: {', '.join(dominant_colors) or 'Neutral'}")
         if dup_match:
-            summary += " | DUPLICATE FRAME"
+            parts.append("DUPLICATE FRAME")
 
         return {
             "has_image": True,
             "is_valid_image": True,
+            "engine": "OPENCV_YUNET_SFACE_ONNX" if self._has_models else "OPENCV_CV",
             "dimensions": f"{w}x{h_px}",
             "dhash": dhash,
             "is_duplicate_image": dup_match,
+            "face_detected": bool(tip_face.get("face_detected")),
+            "face_count": int(tip_face.get("face_count", 0)),
+            "face_confidence": tip_face.get("confidence"),
+            "biometric": biometric_result,
+            "face_match_bonus": face_match_bonus,
+            "face_conflict_risk": face_conflict_risk,
             "dominant_colors": dominant_colors,
             "matched_dossier_colors": matched_colors,
             "attire_match_score": attire_match_score,
             "attire_conflict_risk": attire_conflict_risk,
-            "visual_similarity_pct": visual_similarity_pct,
-            "summary": summary,
+            "summary": " | ".join(parts),
         }

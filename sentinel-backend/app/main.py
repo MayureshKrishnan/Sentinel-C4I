@@ -67,6 +67,7 @@ from app.db_sqlite import (
     upsert_volunteer,
     save_building_blueprint,
     get_building_blueprint,
+    update_case_reference_photo,
 )
 
 # Initialize database on module load
@@ -146,6 +147,10 @@ class CaseCreateModel(BaseModel):
     cctns_fir: Optional[str] = None
     police_station: Optional[str] = None
     bns_section: Optional[str] = None
+    ref_image_b64: Optional[str] = None
+
+class CaseRefPhotoModel(BaseModel):
+    ref_image_b64: str
 
 class TipInjectModel(BaseModel):
     case_id: str
@@ -302,6 +307,14 @@ async def add_case(payload: CaseCreateModel):
     new_id = f"CASE-{len(cases) + 1:02d}"
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
+    ref_emb = None
+    if payload.ref_image_b64:
+        try:
+            face_info = vision_engine.extract_face_embedding(payload.ref_image_b64)
+            ref_emb = face_info.get("embedding")
+        except Exception:
+            ref_emb = None
+
     case_dict = {
         "id": new_id,
         "name": payload.name,
@@ -318,6 +331,8 @@ async def add_case(payload: CaseCreateModel):
         "cctns_fir": payload.cctns_fir or f"CCTNS FIR-{len(cases)+240:03d}/2026",
         "police_station": payload.police_station or "Dadar Police Station, Zone-V, Mumbai",
         "bns_section": payload.bns_section or "BNS Section 137(2) [Kidnapping of Minor]",
+        "ref_image_b64": payload.ref_image_b64,
+        "ref_face_embedding": ref_emb,
         "created_at": now_str
     }
     create_case(case_dict)
@@ -325,10 +340,28 @@ async def add_case(payload: CaseCreateModel):
     # Broadcast case creation event to connected dashboards
     await manager.broadcast({
         "type": "NEW_CASE",
-        "case": case_dict
+        "case": {k: v for k, v in case_dict.items() if k != "ref_face_embedding"}
     })
 
-    return {"status": "success", "case": case_dict}
+    return {"status": "success", "case": case_dict, "biometric_enrolled": bool(ref_emb)}
+
+
+@app.post("/api/v1/cases/{case_id}/reference-photo")
+def upload_case_reference_photo(case_id: str, req: CaseRefPhotoModel):
+    case = get_case_by_id(case_id)
+    if not case:
+        raise HTTPException(status_code=404, detail="Case folder not found.")
+    face_info = vision_engine.extract_face_embedding(req.ref_image_b64)
+    emb = face_info.get("embedding")
+    updated = update_case_reference_photo(case_id, req.ref_image_b64, emb)
+    return {
+        "status": "success",
+        "case_id": case_id,
+        "face_detected": bool(face_info.get("face_detected")),
+        "face_confidence": face_info.get("confidence"),
+        "biometric_enrolled": bool(emb),
+        "case": updated,
+    }
 
 # --- Tips Endpoints ---
 @app.get("/api/v1/cases/{case_id}/tips")
@@ -390,13 +423,14 @@ async def inject_tip(tip_input: TipInjectModel, request: Request):
         "unit_room": eff_unit,
     })
 
-    # Lightweight Computer Vision Analysis (if sighting photo/CCTV crop attached)
+    # Full Neural Computer Vision & Biometric Analysis (YuNet + SFace ONNX + Torso Attire + dHash)
     existing_dhashes = [t.get("image_dhash") for t in existing_tips if t.get("image_dhash")]
     cv_analysis = vision_engine.analyze_tip_image(
         tip_input.image_b64,
         case_cloth=case.get("cloth"),
         existing_dhashes=existing_dhashes,
         ref_image_b64=case.get("ref_image_b64"),
+        ref_embedding=case.get("ref_face_embedding"),
     )
 
     candidate_tip = {
@@ -810,16 +844,27 @@ def analyze_and_save_blueprint(req: BlueprintAnalyzeModel):
     return {"status": "success", "blueprint": bp}
 
 
+@app.post("/api/v1/cases/{case_id}/calibrate")
+def calibrate_case_triage(case_id: str):
+    case = get_case_by_id(case_id)
+    if not case:
+        raise HTTPException(status_code=404, detail="Case folder not found.")
+    tips = get_tips_by_case(case_id)
+    return {"status": "success", "case_id": case_id, **matrix_tracker.calibrate_triage_weights(tips)}
+
+
 @app.post("/api/v1/vision/analyze")
 def analyze_vision_frame(req: VisionAnalyzeModel):
     cloth = req.case_cloth
     ref_img = None
+    ref_emb = None
     if req.case_id:
         c = get_case_by_id(req.case_id)
         if c:
             cloth = cloth or c.get("cloth")
             ref_img = c.get("ref_image_b64")
-    res = vision_engine.analyze_tip_image(req.image_b64, case_cloth=cloth, ref_image_b64=ref_img)
+            ref_emb = c.get("ref_face_embedding")
+    res = vision_engine.analyze_tip_image(req.image_b64, case_cloth=cloth, ref_image_b64=ref_img, ref_embedding=ref_emb)
     return {"status": "success", "cv_analysis": res}
 
 

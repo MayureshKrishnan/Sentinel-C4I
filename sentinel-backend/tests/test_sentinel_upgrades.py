@@ -289,10 +289,21 @@ class SentinelUpgradeTests(unittest.TestCase):
         self.assertEqual(cv_res.status_code, 200)
         cv_data = cv_res.json()["cv_analysis"]
         self.assertTrue(cv_data["is_valid_image"])
+        self.assertEqual(cv_data["engine"], "OPENCV_YUNET_SFACE_ONNX")
         self.assertIn("Blue", cv_data["dominant_colors"])
         self.assertIn("Blue", cv_data["matched_dossier_colors"])
 
-        # 3. Blueprint A* Solver (both preset and uploaded floorplan image)
+        # SFace 128-D biometric embedding similarity math + reference photo endpoint
+        from vision_cv import VisionCVEngine
+        v_eng = VisionCVEngine()
+        emb = [0.1] * 128
+        m_same = v_eng.match_face_embeddings(emb, emb)
+        self.assertTrue(m_same["biometric_match"])
+        self.assertGreaterEqual(m_same["cosine_similarity"], 0.99)
+        ref_res = self.client.post("/api/v1/cases/CASE-01/reference-photo", json={"ref_image_b64": b64_blue})
+        self.assertEqual(ref_res.status_code, 200)
+
+        # 3. OpenCV Morphological Blueprint + Distance-Transform A* Solver
         bp_res = self.client.post("/api/v1/blueprints/analyze", json={
             "building_name": "Shanti Niketan Apartments",
             "floor_number": 4,
@@ -306,19 +317,19 @@ class SentinelUpgradeTests(unittest.TestCase):
         self.assertGreater(bp["nearest_exit_m"], 0.0)
         self.assertTrue(bp["exit_routes"][0]["reachable_astar"])
 
-        # Uploaded blueprint PNG test
-        bp_img = Image.new("L", (60, 40), 240)
+        bp_img = Image.new("L", (120, 80), 240)
         bp_draw = ImageDraw.Draw(bp_img)
-        bp_draw.rectangle([0, 0, 59, 39], outline=20, width=2)
-        bp_draw.line([10, 15, 50, 15], fill=20, width=2)
+        bp_draw.rectangle([0, 0, 119, 79], outline=20, width=3)
+        bp_draw.line([20, 30, 100, 30], fill=20, width=3)
         bp_buf = io.BytesIO()
         bp_img.save(bp_buf, format="PNG")
         bp_b64 = "data:image/png;base64," + base64.b64encode(bp_buf.getvalue()).decode("ascii")
         bp_up = BlueprintAnalyzer().analyze_floorplan("Custom Tower", 2, 30.0, 20.0, image_b64=bp_b64, target_xy=(0.5, 0.2))
-        self.assertEqual(bp_up["source_mode"], "IMAGE_BLUEPRINT")
+        self.assertEqual(bp_up["source_mode"], "OPENCV_BLUEPRINT")
+        self.assertGreaterEqual(bp_up["detected_zones"], 1)
         self.assertGreater(bp_up["nearest_exit_m"], 0.0)
 
-        # 4. SciPy Volunteer Optimizer & Roster endpoints
+        # 4. PuLP MILP Volunteer Optimizer & Roster endpoints
         v_list = self.client.get("/api/v1/volunteers")
         self.assertEqual(v_list.status_code, 200)
         vols = v_list.json()["volunteers"]
@@ -326,7 +337,7 @@ class SentinelUpgradeTests(unittest.TestCase):
 
         v_add = self.client.post("/api/v1/volunteers", json={
             "name": "Unit V-Test",
-            "specialty": "Rapid Intercept",
+            "specialty": "Indoor Breach & Sweep",
             "lat": 19.0191,
             "lng": 72.8441,
             "current_floor": 1,
@@ -335,16 +346,28 @@ class SentinelUpgradeTests(unittest.TestCase):
 
         opt = VolunteerDispatchOptimizer().optimize_assignments(
             tasks=[
-                {"unit_label": "Alpha (Target)", "role_type": "TARGET_SWEEP", "priority_rank": 1, "target_floor": 4, "instructions": "Check Room 405"},
-                {"unit_label": "Beta (Exit)", "role_type": "EXIT_CONTAINMENT", "priority_rank": 2, "target_floor": 0, "instructions": "Seal Gate"},
+                {"unit_label": "Alpha (Target)", "role_type": "TARGET_SWEEP", "priority_rank": 1, "target_floor": 4, "window_remaining_sec": 120, "instructions": "Check Room 405"},
+                {"unit_label": "Beta (Exit)", "role_type": "EXIT_CONTAINMENT", "priority_rank": 2, "target_floor": 0, "window_remaining_sec": 120, "instructions": "Seal Gate"},
             ],
             volunteers=v_add.json()["volunteers"],
             target_lat=19.0190,
             target_lng=72.8440,
         )
-        self.assertEqual(opt["solver"], "SCIPY_LINEAR_SUM_ASSIGNMENT")
+        self.assertEqual(opt["solver"], "PULP_CBC_MILP")
+        self.assertEqual(opt["status"], "Optimal")
         self.assertEqual(opt["matched_count"], 2)
         self.assertIsNotNone(opt["total_eta_sec"])
+
+        # 5. Scikit-Learn LogisticRegression Calibration on Confusion Matrix
+        from confusion_matrix import ConfusionMatrixTracker
+        cal = ConfusionMatrixTracker().calibrate_triage_weights([
+            {"ground_truth": "TRUE", "credibility_score": 88, "fp_risk_score": 5, "cross_check_summary": {"distinct_reporters": 2}, "fp_signals": {"impossible_travel_lkp": 0.0, "spam_duplicate_risk": 0.0, "uncorroborated_risk": 0.0}},
+            {"ground_truth": "TRUE", "credibility_score": 82, "fp_risk_score": 10, "cross_check_summary": {"distinct_reporters": 2}, "fp_signals": {"impossible_travel_lkp": 0.0, "spam_duplicate_risk": 0.0, "uncorroborated_risk": 0.0}},
+            {"ground_truth": "FALSE", "credibility_score": 20, "fp_risk_score": 85, "cross_check_summary": {"distinct_reporters": 1}, "fp_signals": {"impossible_travel_lkp": 1.0, "spam_duplicate_risk": 0.9, "uncorroborated_risk": 0.7}},
+            {"ground_truth": "FALSE", "credibility_score": 30, "fp_risk_score": 70, "cross_check_summary": {"distinct_reporters": 1}, "fp_signals": {"impossible_travel_lkp": 0.0, "spam_duplicate_risk": 0.8, "uncorroborated_risk": 0.7}},
+        ])
+        self.assertTrue(cal["calibrated"])
+        self.assertIn("recommended_actionable_threshold", cal)
 
 
 if __name__ == "__main__":

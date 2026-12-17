@@ -217,7 +217,8 @@ def init_db():
         "police_station": "TEXT DEFAULT 'Dadar Police Station, Zone-V, Mumbai'",
         "bns_section": "TEXT DEFAULT 'BNS Section 137(2) [Kidnapping of Minor]'",
         "mobility_profile": "TEXT DEFAULT 'STANDARD'",
-        "ref_image_b64": "TEXT"
+        "ref_image_b64": "TEXT",
+        "ref_face_embedding_json": "TEXT"
     })
 
     _ensure_columns(cursor, "tips", {
@@ -307,11 +308,23 @@ def init_db():
     conn.close()
 
 # Database Helper Functions
+def _hydrate_case_row(row_dict: dict) -> dict:
+    raw = row_dict.get("ref_face_embedding_json")
+    if isinstance(raw, str) and raw.strip():
+        try:
+            row_dict["ref_face_embedding"] = json.loads(raw)
+        except Exception:
+            row_dict["ref_face_embedding"] = None
+    else:
+        row_dict["ref_face_embedding"] = None
+    row_dict["has_biometric_ref"] = bool(row_dict["ref_face_embedding"])
+    return row_dict
+
 def get_all_cases():
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute("SELECT * FROM cases ORDER BY created_at DESC")
-    rows = [dict(row) for row in cursor.fetchall()]
+    rows = [_hydrate_case_row(dict(row)) for row in cursor.fetchall()]
     conn.close()
     return rows
 
@@ -321,18 +334,35 @@ def get_case_by_id(case_id: str):
     cursor.execute("SELECT * FROM cases WHERE id = ?", (case_id,))
     row = cursor.fetchone()
     conn.close()
-    return dict(row) if row else None
+    return _hydrate_case_row(dict(row)) if row else None
 
 def create_case(case_data: dict):
     conn = get_connection()
     cursor = conn.cursor()
+    rec = {
+        **case_data,
+        "ref_image_b64": case_data.get("ref_image_b64"),
+        "ref_face_embedding_json": json.dumps(case_data["ref_face_embedding"]) if case_data.get("ref_face_embedding") else None,
+    }
     cursor.execute("""
-    INSERT INTO cases (id, name, age, lkp, lkp_lat, lkp_lng, last_seen_time, med, cloth, v_max_kmh, status, img, cctns_fir, police_station, bns_section, created_at)
-    VALUES (:id, :name, :age, :lkp, :lkp_lat, :lkp_lng, :last_seen_time, :med, :cloth, :v_max_kmh, :status, :img, :cctns_fir, :police_station, :bns_section, :created_at)
-    """, case_data)
+    INSERT INTO cases (id, name, age, lkp, lkp_lat, lkp_lng, last_seen_time, med, cloth, v_max_kmh, status, img, cctns_fir, police_station, bns_section, ref_image_b64, ref_face_embedding_json, created_at)
+    VALUES (:id, :name, :age, :lkp, :lkp_lat, :lkp_lng, :last_seen_time, :med, :cloth, :v_max_kmh, :status, :img, :cctns_fir, :police_station, :bns_section, :ref_image_b64, :ref_face_embedding_json, :created_at)
+    """, rec)
     conn.commit()
     conn.close()
     return case_data
+
+def update_case_reference_photo(case_id: str, ref_image_b64: str, ref_face_embedding: list = None):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("""
+    UPDATE cases
+    SET ref_image_b64 = ?, ref_face_embedding_json = ?
+    WHERE id = ?
+    """, (ref_image_b64, json.dumps(ref_face_embedding) if ref_face_embedding else None, case_id))
+    conn.commit()
+    conn.close()
+    return get_case_by_id(case_id)
 
 def _hydrate_tip_row(row_dict: dict) -> dict:
     for json_col, target_col in [

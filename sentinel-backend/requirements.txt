@@ -5,5 +5,7 @@ numpy>=1.24.0
 scikit-learn>=1.2.0
 scipy>=1.10.0
 pillow>=10.0.0
+opencv-python-headless>=4.9.0
+pulp>=2.7.0
 websockets>=11.0
 python-multipart>=0.0.6
