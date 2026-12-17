@@ -5,6 +5,7 @@ import hashlib
 import shutil
 import tempfile
 from datetime import datetime
+from typing import Optional
 
 _DEFAULT_DB_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "sentinel.db")
 
@@ -180,6 +181,34 @@ def init_db():
     )
     """)
 
+    # Volunteer Roster Table (Live Field Units for SciPy Assignment Optimizer)
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS volunteers (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        specialty TEXT DEFAULT 'Field Responder',
+        lat REAL NOT NULL,
+        lng REAL NOT NULL,
+        current_floor INTEGER DEFAULT 0,
+        speed_kmh REAL DEFAULT 12.0,
+        status TEXT DEFAULT 'AVAILABLE',
+        updated_at TEXT
+    )
+    """)
+
+    # Building Blueprints Table (A* Corridor Graph & Analyzed Floorplans)
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS building_blueprints (
+        id TEXT PRIMARY KEY,
+        building_name TEXT NOT NULL,
+        floor_number INTEGER DEFAULT 0,
+        width_m REAL DEFAULT 40.0,
+        height_m REAL DEFAULT 24.0,
+        blueprint_json TEXT NOT NULL,
+        updated_at TEXT
+    )
+    """)
+
     conn.commit()
 
     # Dynamic Column Migration for existing databases
@@ -187,7 +216,8 @@ def init_db():
         "cctns_fir": "TEXT DEFAULT 'PENDING_REGISTRATION'",
         "police_station": "TEXT DEFAULT 'Dadar Police Station, Zone-V, Mumbai'",
         "bns_section": "TEXT DEFAULT 'BNS Section 137(2) [Kidnapping of Minor]'",
-        "mobility_profile": "TEXT DEFAULT 'STANDARD'"
+        "mobility_profile": "TEXT DEFAULT 'STANDARD'",
+        "ref_image_b64": "TEXT"
     })
 
     _ensure_columns(cursor, "tips", {
@@ -204,6 +234,8 @@ def init_db():
         "time_decay_weight": "REAL DEFAULT 1.0",
         "fp_signals_json": "TEXT DEFAULT '{}'",
         "cross_check_json": "TEXT DEFAULT '{}'",
+        "cv_analysis_json": "TEXT DEFAULT '{}'",
+        "image_dhash": "TEXT",
         "building_name": "TEXT",
         "wing_block": "TEXT",
         "floor_number": "INTEGER",
@@ -216,6 +248,20 @@ def init_db():
     })
 
     conn.commit()
+
+    # Pre-seed field volunteers if empty
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    cursor.execute("SELECT COUNT(*) as cnt FROM volunteers")
+    if cursor.fetchone()["cnt"] == 0:
+        cursor.execute("""
+        INSERT INTO volunteers (id, name, specialty, lat, lng, current_floor, speed_kmh, status, updated_at)
+        VALUES
+        ('VOL-01', 'Unit V-01 (Rohan K.)', 'Indoor Breach & Sweep', 19.0185, 72.8452, 0, 14.0, 'AVAILABLE', ?),
+        ('VOL-02', 'Unit V-02 (Sneha P.)', 'Exit & Gate Containment', 19.0196, 72.8432, 0, 12.0, 'AVAILABLE', ?),
+        ('VOL-03', 'Unit V-03 (Imran S.)', 'Stairwell / CCTV Recon', 19.0210, 72.8460, 0, 15.0, 'AVAILABLE', ?),
+        ('VOL-04', 'Unit V-04 (Meera D.)', 'Transit & Perimeter Unit', 19.0592, 72.8380, 0, 18.0, 'AVAILABLE', ?)
+        """, (now_str, now_str, now_str, now_str))
+        conn.commit()
 
     # Ensure default triage config row exists
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -289,7 +335,11 @@ def create_case(case_data: dict):
     return case_data
 
 def _hydrate_tip_row(row_dict: dict) -> dict:
-    for json_col, target_col in [("fp_signals_json", "fp_signals"), ("cross_check_json", "cross_check_summary")]:
+    for json_col, target_col in [
+        ("fp_signals_json", "fp_signals"),
+        ("cross_check_json", "cross_check_summary"),
+        ("cv_analysis_json", "cv_analysis"),
+    ]:
         raw = row_dict.get(json_col)
         if isinstance(raw, str) and raw.strip():
             try:
@@ -342,6 +392,8 @@ def insert_tip(tip_data: dict):
         "time_decay_weight": tip_data.get("time_decay_weight", 1.0),
         "fp_signals_json": json.dumps(tip_data.get("fp_signals", {})),
         "cross_check_json": json.dumps(tip_data.get("cross_check_summary", {})),
+        "cv_analysis_json": json.dumps(tip_data.get("cv_analysis", {})),
+        "image_dhash": tip_data.get("image_dhash"),
         "building_name": tip_data.get("building_name"),
         "wing_block": tip_data.get("wing_block"),
         "floor_number": tip_data.get("floor_number"),
@@ -364,7 +416,7 @@ def insert_tip(tip_data: dict):
         id, case_id, source, reporter_type, reporter_fingerprint, signal_type, sighting_time,
         lat, lng, message, base_score, final_score, tier, triage_status,
         initial_predicted_actionable, ground_truth, fp_risk_score, credibility_score,
-        time_decay_weight, fp_signals_json, cross_check_json,
+        time_decay_weight, fp_signals_json, cross_check_json, cv_analysis_json, image_dhash,
         building_name, wing_block, floor_number, unit_room, nearby_landmarks, exits_noted, indoor_precision,
         reason, cluster_id, distance_km, original_text, lang_detected, sha256_hash,
         resolved_at, resolved_by, created_at
@@ -373,7 +425,7 @@ def insert_tip(tip_data: dict):
         :id, :case_id, :source, :reporter_type, :reporter_fingerprint, :signal_type, :sighting_time,
         :lat, :lng, :message, :base_score, :final_score, :tier, :triage_status,
         :initial_predicted_actionable, :ground_truth, :fp_risk_score, :credibility_score,
-        :time_decay_weight, :fp_signals_json, :cross_check_json,
+        :time_decay_weight, :fp_signals_json, :cross_check_json, :cv_analysis_json, :image_dhash,
         :building_name, :wing_block, :floor_number, :unit_room, :nearby_landmarks, :exits_noted, :indoor_precision,
         :reason, :cluster_id, :distance_km, :original_text, :lang_detected, :sha256_hash,
         :resolved_at, :resolved_by, :created_at
@@ -559,3 +611,63 @@ def update_assignment_status(assignment_id: str, status: str):
     """, (status, completed_at, assignment_id))
     conn.commit()
     conn.close()
+
+def get_all_volunteers():
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM volunteers ORDER BY id ASC")
+    rows = [dict(row) for row in cursor.fetchall()]
+    conn.close()
+    return rows
+
+def upsert_volunteer(vol: dict):
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("""
+    INSERT INTO volunteers (id, name, specialty, lat, lng, current_floor, speed_kmh, status, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+        name=excluded.name, specialty=excluded.specialty, lat=excluded.lat, lng=excluded.lng,
+        current_floor=excluded.current_floor, speed_kmh=excluded.speed_kmh,
+        status=excluded.status, updated_at=excluded.updated_at
+    """, (
+        vol["id"], vol["name"], vol.get("specialty", "Field Responder"),
+        float(vol["lat"]), float(vol["lng"]), int(vol.get("current_floor", 0)),
+        float(vol.get("speed_kmh", 12.0)), vol.get("status", "AVAILABLE"), now_str
+    ))
+    conn.commit()
+    conn.close()
+    return get_all_volunteers()
+
+def save_building_blueprint(building_name: str, floor_number: int, width_m: float, height_m: float, blueprint_data: dict):
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    key = f"{building_name.strip().lower()}::{int(floor_number)}"
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("""
+    INSERT INTO building_blueprints (id, building_name, floor_number, width_m, height_m, blueprint_json, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+        width_m=excluded.width_m, height_m=excluded.height_m,
+        blueprint_json=excluded.blueprint_json, updated_at=excluded.updated_at
+    """, (key, building_name.strip(), int(floor_number), float(width_m), float(height_m), json.dumps(blueprint_data), now_str))
+    conn.commit()
+    conn.close()
+    return blueprint_data
+
+def get_building_blueprint(building_name: Optional[str], floor_number: Optional[int]):
+    if not building_name:
+        return None
+    key = f"{building_name.strip().lower()}::{int(floor_number or 0)}"
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT blueprint_json FROM building_blueprints WHERE id = ?", (key,))
+    row = cursor.fetchone()
+    conn.close()
+    if not row:
+        return None
+    try:
+        return json.loads(row["blueprint_json"])
+    except Exception:
+        return None

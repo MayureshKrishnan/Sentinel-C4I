@@ -256,6 +256,96 @@ class SentinelUpgradeTests(unittest.TestCase):
         self.assertEqual(res["triage_status"], "QUARANTINED")
         self.assertGreaterEqual(res["fp_signals"]["impossible_travel_anchor"], 0.95)
 
+    def test_5_vision_cv_blueprint_astar_and_scipy_optimizer(self):
+        import base64
+        import io
+        from PIL import Image, ImageDraw
+        from indian_c4i import parse_indic_tip, evaluate_dossier_attribute_match
+        from blueprint_analyzer import BlueprintAnalyzer
+        from volunteer_optimizer import VolunteerDispatchOptimizer
+
+        # 1. Free-text indoor cue extraction + dossier match
+        parsed = parse_indic_tip("Seen on 4th floor Wing B Room 405 wearing blue shirt")
+        self.assertEqual(parsed["indoor_cues"]["floor_number"], 4)
+        self.assertEqual(parsed["indoor_cues"]["wing_block"], "Wing B")
+        self.assertEqual(parsed["indoor_cues"]["unit_room"], "Room 405")
+        match_ok = evaluate_dossier_attribute_match(parsed["translated_summary"], parsed["extracted_entities"], "Blue school uniform")
+        self.assertGreater(match_ok["match_score"], 0.5)
+        self.assertEqual(match_ok["conflict_risk"], 0.0)
+
+        # 2. Lightweight CV: blue textured shirt image vs dossier + duplicate dHash check
+        img = Image.new("RGB", (64, 64), (25, 65, 195))
+        draw = ImageDraw.Draw(img)
+        draw.rectangle([16, 16, 48, 48], fill=(30, 80, 220))
+        draw.line([0, 0, 63, 63], fill=(220, 230, 255), width=2)
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        b64_blue = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+        cv_res = self.client.post("/api/v1/vision/analyze", json={
+            "image_b64": b64_blue,
+            "case_id": "CASE-01",
+        })
+        self.assertEqual(cv_res.status_code, 200)
+        cv_data = cv_res.json()["cv_analysis"]
+        self.assertTrue(cv_data["is_valid_image"])
+        self.assertIn("Blue", cv_data["dominant_colors"])
+        self.assertIn("Blue", cv_data["matched_dossier_colors"])
+
+        # 3. Blueprint A* Solver (both preset and uploaded floorplan image)
+        bp_res = self.client.post("/api/v1/blueprints/analyze", json={
+            "building_name": "Shanti Niketan Apartments",
+            "floor_number": 4,
+            "width_m": 40.0,
+            "height_m": 24.0,
+            "target_unit": "Room 405",
+        })
+        self.assertEqual(bp_res.status_code, 200)
+        bp = bp_res.json()["blueprint"]
+        self.assertGreater(len(bp["exit_routes"]), 0)
+        self.assertGreater(bp["nearest_exit_m"], 0.0)
+        self.assertTrue(bp["exit_routes"][0]["reachable_astar"])
+
+        # Uploaded blueprint PNG test
+        bp_img = Image.new("L", (60, 40), 240)
+        bp_draw = ImageDraw.Draw(bp_img)
+        bp_draw.rectangle([0, 0, 59, 39], outline=20, width=2)
+        bp_draw.line([10, 15, 50, 15], fill=20, width=2)
+        bp_buf = io.BytesIO()
+        bp_img.save(bp_buf, format="PNG")
+        bp_b64 = "data:image/png;base64," + base64.b64encode(bp_buf.getvalue()).decode("ascii")
+        bp_up = BlueprintAnalyzer().analyze_floorplan("Custom Tower", 2, 30.0, 20.0, image_b64=bp_b64, target_xy=(0.5, 0.2))
+        self.assertEqual(bp_up["source_mode"], "IMAGE_BLUEPRINT")
+        self.assertGreater(bp_up["nearest_exit_m"], 0.0)
+
+        # 4. SciPy Volunteer Optimizer & Roster endpoints
+        v_list = self.client.get("/api/v1/volunteers")
+        self.assertEqual(v_list.status_code, 200)
+        vols = v_list.json()["volunteers"]
+        self.assertGreaterEqual(len(vols), 4)
+
+        v_add = self.client.post("/api/v1/volunteers", json={
+            "name": "Unit V-Test",
+            "specialty": "Rapid Intercept",
+            "lat": 19.0191,
+            "lng": 72.8441,
+            "current_floor": 1,
+        })
+        self.assertEqual(v_add.status_code, 200)
+
+        opt = VolunteerDispatchOptimizer().optimize_assignments(
+            tasks=[
+                {"unit_label": "Alpha (Target)", "role_type": "TARGET_SWEEP", "priority_rank": 1, "target_floor": 4, "instructions": "Check Room 405"},
+                {"unit_label": "Beta (Exit)", "role_type": "EXIT_CONTAINMENT", "priority_rank": 2, "target_floor": 0, "instructions": "Seal Gate"},
+            ],
+            volunteers=v_add.json()["volunteers"],
+            target_lat=19.0190,
+            target_lng=72.8440,
+        )
+        self.assertEqual(opt["solver"], "SCIPY_LINEAR_SUM_ASSIGNMENT")
+        self.assertEqual(opt["matched_count"], 2)
+        self.assertIsNotNone(opt["total_eta_sec"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 
 from ml_clustering import parse_timestamp
 from spatial_math import SpatialMathEngine
+from indian_c4i import evaluate_dossier_attribute_match
 
 
 def _tokenize(text: str) -> set:
@@ -39,6 +40,7 @@ class FalsePositiveTriageEngine:
         indic_parsed: Optional[Dict[str, Any]] = None,
         config: Optional[Dict[str, Any]] = None,
         now_dt: Optional[datetime] = None,
+        cv_analysis: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Compute FP risk, credibility score, time decay, and triage status."""
         cfg = config or {}
@@ -161,6 +163,22 @@ class FalsePositiveTriageEngine:
         else:
             uncorroborated_risk = 0.70
 
+        # 7. Dossier Attribute Match (Text + Lightweight CV Attire/Duplicate Frame)
+        attr_eval = evaluate_dossier_attribute_match(
+            msg,
+            (indic_parsed or {}).get("extracted_entities") or {},
+            case.get("cloth"),
+        )
+        attribute_conflict_risk = float(attr_eval.get("conflict_risk", 0.0))
+        cv = cv_analysis or {}
+        if cv.get("has_image"):
+            if not cv.get("is_valid_image", True):
+                attribute_conflict_risk = max(attribute_conflict_risk, float(cv.get("cv_risk_penalty", 0.45)))
+            elif cv.get("is_duplicate_image"):
+                spam_duplicate_risk = max(spam_duplicate_risk, 0.85)
+            else:
+                attribute_conflict_risk = max(attribute_conflict_risk, float(cv.get("attire_conflict_risk", 0.0)))
+
         # Weighted False-Positive Risk Score (0 - 100)
         fp_signals = {
             "impossible_travel_lkp": round(lkp_risk, 3),
@@ -169,6 +187,10 @@ class FalsePositiveTriageEngine:
             "low_specificity_risk": round(low_specificity_risk, 3),
             "spam_duplicate_risk": round(spam_duplicate_risk, 3),
             "uncorroborated_risk": round(uncorroborated_risk, 3),
+            "attribute_conflict_risk": round(attribute_conflict_risk, 3),
+            "matched_attributes": attr_eval.get("matched_attributes", []),
+            "conflicting_colors": attr_eval.get("conflicting_colors", []),
+            "cv_summary": cv.get("summary") if cv.get("has_image") else None,
             "req_speed_lkp_kmh": req_speed_lkp,
             "anchor_speed_kmh": anchor_speed_kmh,
             "anchor_note": anchor_note,
@@ -178,12 +200,13 @@ class FalsePositiveTriageEngine:
         }
 
         weighted_risk = (
-            0.28 * lkp_risk
-            + 0.24 * anchor_risk
-            + 0.18 * spam_duplicate_risk
-            + 0.12 * staleness_risk
-            + 0.10 * low_specificity_risk
-            + 0.08 * uncorroborated_risk
+            0.26 * lkp_risk
+            + 0.22 * anchor_risk
+            + 0.17 * spam_duplicate_risk
+            + 0.11 * staleness_risk
+            + 0.09 * low_specificity_risk
+            + 0.07 * uncorroborated_risk
+            + 0.08 * attribute_conflict_risk
         )
         fp_risk_score = round(min(100.0, weighted_risk * 100.0), 2)
         if lkp_impossible or anchor_risk >= 0.95 or spam_duplicate_risk >= 0.90:
@@ -194,9 +217,12 @@ class FalsePositiveTriageEngine:
         source_component = (base_trust / 100.0) * 20.0 + (8.0 if trusted_signal else 0.0)
         feasibility_component = 28.0 if is_pedestrian else (16.0 if is_vehicular else 0.0)
         corroboration_component = min(38.0, decayed_weight * 22.0 + (10.0 if has_independent_corroboration else 0.0) + min(8.0, indoor_matches * 4.0))
-        specificity_component = specificity_points * 14.0
+        specificity_component = specificity_points * 12.0
+        attr_bonus = (attr_eval.get("match_score", 0.5) - 0.5) * 8.0
+        if cv.get("has_image") and cv.get("is_valid_image") and not cv.get("is_duplicate_image"):
+            attr_bonus += (float(cv.get("attire_match_score", 0.5)) - 0.3) * 8.0
 
-        raw_cred = time_decay_weight * (feasibility_component + source_component + corroboration_component + specificity_component)
+        raw_cred = time_decay_weight * (feasibility_component + source_component + corroboration_component + specificity_component + attr_bonus)
         credibility_score = round(max(0.0, min(100.0, raw_cred - 0.50 * fp_risk_score)), 2)
 
         # Hard Physics / Fraud Quarantine Gate -> Triage Status Assignment

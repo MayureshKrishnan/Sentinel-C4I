@@ -11,7 +11,8 @@ import math
 import hashlib
 import json
 from datetime import datetime
-from typing import Dict, List, Any, Tuple
+import re
+from typing import Dict, List, Any, Tuple, Optional
 
 # --- 1. MUMBAI SUBURBAN RAILWAY INFRASTRUCTURE ---
 MUMBAI_LOCAL_STATIONS = [
@@ -255,13 +256,89 @@ INDIC_DICTIONARY = {
     }
 }
 
+ENGLISH_COLORS = {
+    "blue": "Blue", "navy": "Blue", "red": "Red", "white": "White",
+    "black": "Black", "yellow": "Yellow", "green": "Green", "brown": "Brown", "grey": "Grey", "gray": "Grey"
+}
+ENGLISH_CLOTHING = {
+    "uniform": "Uniform", "shirt": "Shirt", "t-shirt": "Shirt", "tshirt": "Shirt",
+    "kurta": "Kurta", "pants": "Pants", "trousers": "Pants", "jeans": "Pants",
+    "backpack": "School Backpack", "bag": "Bag / Backpack", "saree": "Saree",
+    "cap": "Cap / Hat", "spectacles": "Spectacles", "glasses": "Spectacles", "chashma": "Spectacles"
+}
+
+def extract_indoor_cues_from_text(text: str) -> Dict[str, Any]:
+    """Extracts wing/block, floor number, and room/unit numbers from English/Hinglish/Marathi text."""
+    if not text:
+        return {"wing_block": None, "floor_number": None, "unit_room": None}
+    tl = text.lower()
+
+    floor_num = None
+    m_floor = re.search(r"\b(\d{1,2})\s*(?:st|nd|rd|th)?\s*(?:floor|flr|majla|manzil)\b", tl)
+    if not m_floor:
+        m_floor = re.search(r"\b(?:floor|flr|majla|manzil)\s*[-:#]?\s*(\d{1,2})\b", tl)
+    if m_floor:
+        floor_num = int(m_floor.group(1))
+    elif "ground floor" in tl or "तळमजला" in text:
+        floor_num = 0
+    elif "चौथ्या मजल्या" in text:
+        floor_num = 4
+
+    unit_room = None
+    m_unit = re.search(r"\b(?:room|flat|unit|apt|suite|ward)\s*(?:no\.?|number|#)?\s*([a-z]?\d{1,4}[a-z]?)\b", tl)
+    if m_unit:
+        unit_room = f"Room {m_unit.group(1).upper()}"
+
+    wing_block = None
+    m_wing = re.search(r"\b(?:wing|block|tower)\s*[-:#]?\s*([a-z0-9]{1,4})\b", tl)
+    if not m_wing:
+        m_wing = re.search(r"\b([a-z])\s*[-]?\s*(?:wing|block)\b", tl)
+    if m_wing:
+        wing_block = f"Wing {m_wing.group(1).upper()}"
+
+    return {"wing_block": wing_block, "floor_number": floor_num, "unit_room": unit_room}
+
+
+def evaluate_dossier_attribute_match(text: str, extracted_entities: Dict[str, Any], case_cloth: Optional[str]) -> Dict[str, Any]:
+    """
+    Compares tip attire/color cues against the case dossier's physical description (`case['cloth']`).
+    Returns match_score (0..1), conflict_risk (0..1), matched_attributes, and conflicting_colors.
+    """
+    if not case_cloth or case_cloth.lower() in ("unknown", "none", ""):
+        return {"match_score": 0.5, "conflict_risk": 0.0, "matched_attributes": [], "conflicting_colors": []}
+
+    dossier_l = case_cloth.lower()
+    dossier_colors = {v for k, v in ENGLISH_COLORS.items() if k in dossier_l}
+    dossier_items = {v for k, v in ENGLISH_CLOTHING.items() if k in dossier_l}
+
+    tip_colors = set(extracted_entities.get("colors") or [])
+    tip_items = set(extracted_entities.get("clothing") or [])
+
+    matched = sorted((dossier_colors & tip_colors) | (dossier_items & tip_items))
+    conflicting = sorted(tip_colors - dossier_colors) if (dossier_colors and tip_colors and not (dossier_colors & tip_colors)) else []
+
+    if conflicting and not matched:
+        return {"match_score": 0.1, "conflict_risk": 0.75, "matched_attributes": [], "conflicting_colors": conflicting}
+    if matched:
+        score = min(1.0, 0.5 + 0.25 * len(matched))
+        return {"match_score": round(score, 2), "conflict_risk": 0.0, "matched_attributes": matched, "conflicting_colors": conflicting}
+    return {"match_score": 0.5, "conflict_risk": 0.0, "matched_attributes": [], "conflicting_colors": []}
+
+
 def parse_indic_tip(text: str) -> Dict[str, Any]:
     """
     Parses Marathi, Hindi, or Hinglish crowdsourced tip text,
-    detects script/language, extracts named entities, and produces an English operational brief.
+    detects script/language, extracts named entities + indoor cues, and produces an English operational brief.
     """
     if not text:
-        return {"detected_lang": "en", "original_text": "", "translated": "", "entities": {}}
+        return {
+            "detected_lang": "en",
+            "original_text": "",
+            "translated_summary": "",
+            "extracted_entities": {"landmarks": [], "colors": [], "clothing": [], "behavior": []},
+            "indoor_cues": {"wing_block": None, "floor_number": None, "unit_room": None},
+            "is_indic": False,
+        }
 
     text_lower = text.lower()
     
@@ -290,15 +367,15 @@ def parse_indic_tip(text: str) -> Dict[str, Any]:
             if v not in extracted["landmarks"]:
                 extracted["landmarks"].append(v)
 
-    # Match colors
-    for k, v in INDIC_DICTIONARY["colors"].items():
-        if k in text_lower or k in text:
+    # Match Indic + English colors
+    for k, v in {**INDIC_DICTIONARY["colors"], **ENGLISH_COLORS}.items():
+        if re.search(rf"\b{re.escape(k)}\b", text_lower) or (not k.isascii() and k in text):
             if v not in extracted["colors"]:
                 extracted["colors"].append(v)
 
-    # Match clothing
-    for k, v in INDIC_DICTIONARY["clothing"].items():
-        if k in text_lower or k in text:
+    # Match Indic + English clothing
+    for k, v in {**INDIC_DICTIONARY["clothing"], **ENGLISH_CLOTHING}.items():
+        if re.search(rf"\b{re.escape(k)}\b", text_lower) or (not k.isascii() and k in text):
             if v not in extracted["clothing"]:
                 extracted["clothing"].append(v)
 
@@ -307,6 +384,8 @@ def parse_indic_tip(text: str) -> Dict[str, Any]:
         if k in text_lower or k in text:
             if v not in extracted["behavior"]:
                 extracted["behavior"].append(v)
+
+    indoor_cues = extract_indoor_cues_from_text(text)
 
     # Construct synthesized English operational translation if Indic
     if detected_lang != "en":
@@ -336,6 +415,7 @@ def parse_indic_tip(text: str) -> Dict[str, Any]:
         "original_text": text,
         "translated_summary": translated_summary,
         "extracted_entities": extracted,
+        "indoor_cues": indoor_cues,
         "is_indic": detected_lang != "en"
     }
 

@@ -208,6 +208,16 @@
                 </div>
             </div>
 
+            <!-- Optional Sighting Photo / CCTV Crop (Lightweight CV Attire & dHash Verification) -->
+            <div class="bg-zinc-950/90 border border-zinc-800 p-4 rounded-lg space-y-2">
+                <div class="flex items-center justify-between">
+                    <label class="block text-xs font-bold text-white uppercase tracking-wider">2C. Sighting Photo / CCTV Frame (Optional)</label>
+                    <span class="text-[10px] font-mono text-zinc-300 bg-zinc-900 px-2 py-0.5 rounded border border-zinc-700">CV ATTIRE &amp; DHASH CHECK</span>
+                </div>
+                <input type="file" id="tipImageInput" accept="image/*" class="w-full text-xs text-zinc-400 font-mono">
+                <div id="tipImagePreviewNote" class="text-[10px] font-mono text-zinc-500">Analyzes dominant HSV attire colors against subject dossier and rejects duplicate spam frames.</div>
+            </div>
+
             <!-- Signal & Sighting Time -->
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
@@ -481,6 +491,17 @@
             let sourceVal = document.getElementById('reporterName').value.trim();
             if (!sourceVal) sourceVal = "Anonymous Citizen";
 
+            let imageB64 = null;
+            const imgFile = document.getElementById('tipImageInput').files[0];
+            if (imgFile) {
+                imageB64 = await new Promise((resolve) => {
+                    const reader = new FileReader();
+                    reader.onload = () => resolve(reader.result);
+                    reader.onerror = () => resolve(null);
+                    reader.readAsDataURL(imgFile);
+                });
+            }
+
             const floorRaw = document.getElementById('floorNumber').value.trim();
             const repType = document.getElementById('reporterType').value;
             const payload = {
@@ -497,7 +518,8 @@
                 wing_block: document.getElementById('wingBlock').value.trim() || null,
                 floor_number: floorRaw !== "" ? parseInt(floorRaw, 10) : null,
                 unit_room: document.getElementById('unitRoom').value.trim() || null,
-                exits_noted: document.getElementById('exitsNoted').value.trim() || null
+                exits_noted: document.getElementById('exitsNoted').value.trim() || null,
+                image_b64: imageB64
             };
 
             const submitBtn = document.getElementById('btnSubmit');
@@ -516,6 +538,7 @@
 
                 const tip = result.tip;
                 const guidance = result.indoor_guidance;
+                const cv = tip.cv_analysis;
                 statusMsg.className = "text-center font-mono text-xs p-4 rounded-lg bg-emerald-950/80 border border-emerald-700 text-emerald-200 mt-4";
                 statusMsg.innerHTML = `
                     <div class="font-bold text-sm">✅ TIP INGESTED &amp; TRIAGED (${tip.triage_status || tip.tier})</div>
@@ -526,6 +549,7 @@
                         Dist: <span class="text-white font-bold">${tip.distance_km} km</span>
                     </div>
                     <div class="mt-1 text-[10px] text-emerald-400 italic">${tip.reason}</div>
+                    ${cv && cv.has_image ? `<div class="mt-1 text-[10px] text-zinc-200">📷 ${cv.summary || (cv.error || 'Image analyzed')}</div>` : ''}
                     ${guidance ? `<div class="mt-2 p-2 bg-black/60 rounded border border-emerald-800 text-[10px] text-zinc-200">🏢 <strong>Indoor Dispatch:</strong> ${guidance.target_label} — ${guidance.urgency_banner}</div>` : ''}
                 `;
                 statusMsg.classList.remove('hidden');
@@ -537,6 +561,7 @@
                 document.getElementById('floorNumber').value = "";
                 document.getElementById('unitRoom').value = "";
                 document.getElementById('exitsNoted').value = "";
+                document.getElementById('tipImageInput').value = "";
                 document.getElementById('mathAnswer').value = "";
                 generateMathQuestion();
 

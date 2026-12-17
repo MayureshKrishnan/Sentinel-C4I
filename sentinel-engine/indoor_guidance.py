@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from ml_clustering import parse_timestamp
+from volunteer_optimizer import VolunteerDispatchOptimizer
 
 
 def infer_indoor_precision(tip: Dict[str, Any]) -> str:
@@ -52,6 +53,9 @@ def parse_exits_list(exits_noted: Optional[str], nearby_landmarks: Optional[str]
 
 
 class IndoorGuidanceEngine:
+    def __init__(self):
+        self.optimizer = VolunteerDispatchOptimizer()
+
     def estimate_indoor_speed_mps(self, case: Dict[str, Any], message: str = "") -> float:
         msg_l = (message or "").lower()
         if any(k in msg_l for k in ("running", "ran", "hastily", "पळत", "bhag", "sprint")):
@@ -67,6 +71,8 @@ class IndoorGuidanceEngine:
         tip: Dict[str, Any],
         case: Dict[str, Any],
         now_dt: Optional[datetime] = None,
+        blueprint_result: Optional[Dict[str, Any]] = None,
+        volunteers: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         ref_now = now_dt or datetime.now()
         sighting_dt = parse_timestamp(tip.get("sighting_time") or tip.get("created_at"), fallback=ref_now)
@@ -81,6 +87,13 @@ class IndoorGuidanceEngine:
 
         v_mps = self.estimate_indoor_speed_mps(case, tip.get("message") or "")
         corridor_m = 25.0
+        distance_source = "HEURISTIC_DEFAULT"
+        if blueprint_result and blueprint_result.get("exit_routes"):
+            corridor_m = float(blueprint_result.get("nearest_exit_m") or 25.0)
+            distance_source = f"BLUEPRINT_ASTAR ({blueprint_result.get('source_mode')})"
+            bp_exits = [r["exit_name"] for r in blueprint_result["exit_routes"] if r.get("exit_name")]
+            if bp_exits:
+                exits = bp_exits
         door_dwell_sec = 20.0
         floor_abs = abs(int(floor_num)) if floor_num is not None else 1
         vertical_sec = floor_abs * 28.0 if building or floor_num is not None else 15.0
@@ -231,6 +244,19 @@ class IndoorGuidanceEngine:
                 "instructions": f"Subject likely exited {building or 'site'} ({int(elapsed_sec // 60)}m elapsed). Check gate CCTV at {exits[0]} and sweep outward roads.",
             })
 
+        opt_solver = "TEMPLATE_FALLBACK"
+        opt_total_eta = None
+        if volunteers and tip.get("lat") is not None and tip.get("lng") is not None:
+            opt_res = self.optimizer.optimize_assignments(
+                assignments,
+                volunteers,
+                float(tip["lat"]),
+                float(tip["lng"]),
+            )
+            assignments = opt_res["assignments"]
+            opt_solver = opt_res["solver"]
+            opt_total_eta = opt_res["total_eta_sec"]
+
         return {
             "tip_id": tip.get("id"),
             "indoor_precision": precision,
@@ -241,6 +267,8 @@ class IndoorGuidanceEngine:
             "unit_room": unit_room or None,
             "adjacent_units": adjacent_units,
             "exits_chokepoints": exits,
+            "corridor_distance_m": round(corridor_m, 1),
+            "distance_source": distance_source,
             "elapsed_sec": round(elapsed_sec, 1),
             "indoor_speed_mps": v_mps,
             "estimated_time_to_exit_sec": total_time_to_exit_sec,
@@ -250,5 +278,8 @@ class IndoorGuidanceEngine:
             "urgency_state": urgency_state,
             "urgency_banner": urgency_banner,
             "priority_queue": priority_queue,
+            "optimization_solver": opt_solver,
+            "total_eta_sec": opt_total_eta,
             "assignments": assignments,
+            "blueprint_routes": (blueprint_result or {}).get("exit_routes"),
         }

@@ -363,9 +363,13 @@
 
         <!-- Exact Indoor Guidance & Anti-Escape Volunteer Dispatch -->
         <div class="tech-panel p-4 flex flex-col shadow-xl" id="indoorGuidancePanel">
-          <div class="text-xs font-bold tracking-widest text-white uppercase border-b border-zinc-800 pb-2 flex justify-between items-center">
+          <div class="text-xs font-bold tracking-widest text-white uppercase border-b border-zinc-800 pb-2 flex flex-wrap justify-between items-center gap-2">
             <span class="flex items-center gap-2">🏢 Exact Indoor Guidance &amp; Anti-Escape Dispatch</span>
-            <span id="indoorUrgencyBadge" class="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-zinc-900 text-zinc-400 border border-zinc-700">STANDBY</span>
+            <div class="flex items-center gap-1.5">
+              <button onclick="openBlueprintModal()" class="px-2 py-0.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-600 text-zinc-200 rounded font-mono text-[10px] font-bold transition">📐 Blueprint A*</button>
+              <button onclick="openVolunteerModal()" class="px-2 py-0.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-600 text-zinc-200 rounded font-mono text-[10px] font-bold transition">👥 Volunteers</button>
+              <span id="indoorUrgencyBadge" class="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-zinc-900 text-zinc-400 border border-zinc-700">STANDBY</span>
+            </div>
           </div>
           <div id="indoor-guidance-feed" class="py-2.5 font-mono text-xs text-zinc-400">
             <div class="text-center py-3">Awaiting actionable or indoor-specific tip (Building / Wing / Floor / Room)...</div>
@@ -541,6 +545,84 @@
         <div class="flex gap-3 pt-3">
           <button onclick="closeCreateModal()" class="flex-1 py-2 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 rounded-md font-mono text-xs uppercase tracking-widest border border-zinc-700 font-semibold">Cancel</button>
           <button onclick="createNewCase()" class="flex-1 py-2 bg-white hover:bg-zinc-200 text-black rounded-md font-mono text-xs uppercase tracking-widest font-bold shadow-lg">Create in DB</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= MODAL: BLUEPRINT A* FLOORPLAN ANALYZER ================= -->
+  <div id="blueprintModal" class="hidden fixed inset-0 bg-black/95 backdrop-blur-md z-[210] flex items-center justify-center p-4 overflow-y-auto">
+    <div class="tech-panel p-6 w-[860px] max-w-full shadow-2xl space-y-4">
+      <div class="flex items-center justify-between border-b border-zinc-800 pb-2.5">
+        <h2 class="text-white font-bold tracking-widest uppercase text-sm flex items-center gap-2">
+          <span>📐</span> Blueprint &amp; Floorplan A* Corridor Solver
+        </h2>
+        <button onclick="closeBlueprintModal()" class="text-zinc-400 hover:text-white font-mono text-lg font-bold">✕</button>
+      </div>
+
+      <div class="grid grid-cols-2 sm:grid-cols-5 gap-2.5 font-mono text-xs">
+        <div class="col-span-2">
+          <label class="text-[10px] text-zinc-400 uppercase block mb-1">Building Name</label>
+          <input type="text" id="bpBuildingName" value="Shanti Niketan Apartments" class="w-full bg-black border border-zinc-700 rounded p-2 text-white text-xs">
+        </div>
+        <div>
+          <label class="text-[10px] text-zinc-400 uppercase block mb-1">Floor #</label>
+          <input type="number" id="bpFloorNum" value="4" class="w-full bg-black border border-zinc-700 rounded p-2 text-white text-xs">
+        </div>
+        <div>
+          <label class="text-[10px] text-zinc-400 uppercase block mb-1">Width (m)</label>
+          <input type="number" id="bpWidthM" value="40" class="w-full bg-black border border-zinc-700 rounded p-2 text-white text-xs">
+        </div>
+        <div>
+          <label class="text-[10px] text-zinc-400 uppercase block mb-1">Target Unit</label>
+          <input type="text" id="bpTargetUnit" value="Room 405" class="w-full bg-black border border-zinc-700 rounded p-2 text-white text-xs">
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between gap-2 bg-zinc-950 border border-zinc-800 p-2.5 rounded font-mono text-[11px]">
+        <div class="flex items-center gap-2">
+          <span class="text-zinc-400">Upload Blueprint PNG/JPG (optional):</span>
+          <input type="file" id="bpImageInput" accept="image/*" class="text-[10px] text-zinc-300">
+        </div>
+        <span class="text-emerald-400">Click canvas to reposition Target</span>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
+        <div class="md:col-span-2 bg-black border border-zinc-700 rounded p-2">
+          <canvas id="blueprintCanvas" width="520" height="312" class="w-full h-auto cursor-crosshair rounded"></canvas>
+        </div>
+        <div class="space-y-2 font-mono text-xs">
+          <div class="text-[11px] font-bold text-white uppercase border-b border-zinc-800 pb-1">Measured A* Exit Routes</div>
+          <div id="bpRoutesList" class="space-y-1.5 text-[11px] text-zinc-300"></div>
+          <button onclick="runBlueprintAnalysis()" class="w-full py-2 bg-white hover:bg-zinc-200 text-black font-bold uppercase tracking-wider text-xs rounded transition">
+            Run A* Solver &amp; Sync Guidance
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= MODAL: LIVE VOLUNTEER ROSTER & SCIPY OPTIMIZER ================= -->
+  <div id="volunteerModal" class="hidden fixed inset-0 bg-black/95 backdrop-blur-md z-[210] flex items-center justify-center p-4 overflow-y-auto">
+    <div class="tech-panel p-6 w-[680px] max-w-full shadow-2xl space-y-4">
+      <div class="flex items-center justify-between border-b border-zinc-800 pb-2.5">
+        <h2 class="text-white font-bold tracking-widest uppercase text-sm flex items-center gap-2">
+          <span>👥</span> Field Volunteer Roster &amp; SciPy Linear Optimizer
+        </h2>
+        <button onclick="closeVolunteerModal()" class="text-zinc-400 hover:text-white font-mono text-lg font-bold">✕</button>
+      </div>
+      <div id="volunteerListBox" class="max-h-56 overflow-y-auto space-y-1.5 font-mono text-xs"></div>
+      <div class="border-t border-zinc-800 pt-3 space-y-2 font-mono text-xs">
+        <div class="text-[11px] text-zinc-300 font-bold uppercase">Add / Update Field Responder</div>
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <input type="text" id="volName" placeholder="Name (e.g. Unit V-05)" class="col-span-2 bg-black border border-zinc-700 rounded p-2 text-white text-xs">
+          <input type="number" step="0.0001" id="volLat" value="19.0190" placeholder="Lat" class="bg-black border border-zinc-700 rounded p-2 text-white text-xs">
+          <input type="number" step="0.0001" id="volLng" value="72.8442" placeholder="Lng" class="bg-black border border-zinc-700 rounded p-2 text-white text-xs">
+        </div>
+        <div class="grid grid-cols-3 gap-2">
+          <input type="text" id="volSpec" value="Indoor Sweep" placeholder="Specialty" class="bg-black border border-zinc-700 rounded p-2 text-white text-xs">
+          <input type="number" id="volFloor" value="0" placeholder="Floor" class="bg-black border border-zinc-700 rounded p-2 text-white text-xs">
+          <button onclick="addVolunteer()" class="bg-white hover:bg-zinc-200 text-black font-bold rounded text-xs uppercase tracking-wider">Save &amp; Re-Optimize</button>
         </div>
       </div>
     </div>
@@ -923,6 +1005,12 @@
       if (sig.spam_duplicate_risk >= 0.4) fpPills.push(`Burst/Dup (${sig.burst_count_15m || 0})`);
       if (sig.staleness_risk >= 0.4) fpPills.push(`Stale (${sig.age_mins || 0}m)`);
       if (sig.low_specificity_risk >= 0.6) fpPills.push("Low Specificity");
+      if (sig.attribute_conflict_risk >= 0.4) fpPills.push("Attire Mismatch");
+      const cvMatchHtml = sig.cv_summary
+        ? `<div class="text-[9px] font-mono text-sky-300 bg-sky-950/50 border border-sky-800/70 px-1.5 py-0.5 rounded mt-1">📷 ${sig.cv_summary}</div>`
+        : ((sig.matched_attributes && sig.matched_attributes.length > 0)
+          ? `<div class="text-[9px] font-mono text-emerald-300 bg-emerald-950/40 border border-emerald-800/60 px-1.5 py-0.5 rounded mt-1">👕 Matches Dossier: ${sig.matched_attributes.join(', ')}</div>`
+          : "");
       const fpSignalsHtml = fpPills.length > 0
         ? `<div class="flex flex-wrap gap-1 mt-1">${fpPills.map(p => `<span class="text-[9px] font-mono bg-red-950/70 text-red-300 border border-red-900 px-1 rounded">⚠ ${p}</span>`).join('')}</div>`
         : "";
@@ -957,6 +1045,7 @@
         </div>
         <div class="text-xs text-white font-medium mt-1 leading-snug">${indicBadge}${tip.message || 'Sighting reported'}</div>
         ${indoorPill}
+        ${cvMatchHtml}
         ${fpSignalsHtml}
         <div class="text-[10px] text-zinc-400 font-mono mt-1.5 flex justify-between">
           <span>By: <strong class="text-zinc-200">${tip.source}</strong></span>
@@ -1358,6 +1447,9 @@
               <div>
                 <div class="text-white font-bold text-xs">🎯 ${primary.target_label}</div>
                 <div class="text-[10px] text-amber-300 font-bold mt-0.5">${primary.urgency_banner}</div>
+                <div class="text-[9px] text-zinc-400 mt-0.5">
+                  Corridor: <strong class="text-zinc-200">${primary.corridor_distance_m || 25}m</strong> (${primary.distance_source || 'HEURISTIC'}) &bull; Solver: <strong class="text-emerald-400">${primary.optimization_solver || 'TEMPLATE'}</strong>
+                </div>
               </div>
               <div class="text-right">
                 <div class="text-[10px] text-zinc-400">Window Rem: <strong class="text-white">${primary.window_remaining_sec}s</strong></div>
@@ -1379,6 +1471,182 @@
       } catch (e) {
         console.warn("Indoor guidance load error:", e);
       }
+    }
+
+    // --- BLUEPRINT A* ANALYZER ---
+    let bpClickTargetXY = null;
+    async function openBlueprintModal() {
+      document.getElementById('blueprintModal').classList.remove('hidden');
+      const bldg = document.getElementById('bpBuildingName').value.trim() || "Shanti Niketan Apartments";
+      const flr = parseInt(document.getElementById('bpFloorNum').value || "4", 10);
+      const unit = document.getElementById('bpTargetUnit').value.trim() || "Room 405";
+      try {
+        const res = await fetch(`${API_BASE}/blueprints?building_name=${encodeURIComponent(bldg)}&floor_number=${flr}&target_unit=${encodeURIComponent(unit)}`);
+        const data = await res.json();
+        if (data.blueprint) drawBlueprintOnCanvas(data.blueprint);
+      } catch (e) { console.warn("Blueprint load error:", e); }
+    }
+    function closeBlueprintModal() { document.getElementById('blueprintModal').classList.add('hidden'); }
+
+    document.getElementById('blueprintCanvas').addEventListener('click', function(e) {
+      const rect = this.getBoundingClientRect();
+      bpClickTargetXY = [
+        Math.max(0.02, Math.min(0.98, (e.clientX - rect.left) / rect.width)),
+        Math.max(0.02, Math.min(0.98, (e.clientY - rect.top) / rect.height))
+      ];
+      runBlueprintAnalysis();
+    });
+
+    async function runBlueprintAnalysis() {
+      let imgB64 = null;
+      const f = document.getElementById('bpImageInput').files[0];
+      if (f) {
+        imgB64 = await new Promise((resolve) => {
+          const r = new FileReader();
+          r.onload = () => resolve(r.result);
+          r.onerror = () => resolve(null);
+          r.readAsDataURL(f);
+        });
+      }
+      const payload = {
+        building_name: document.getElementById('bpBuildingName').value.trim() || "Shanti Niketan Apartments",
+        floor_number: parseInt(document.getElementById('bpFloorNum').value || "4", 10),
+        width_m: parseFloat(document.getElementById('bpWidthM').value || "40"),
+        height_m: parseFloat(document.getElementById('bpWidthM').value || "40") * 0.6,
+        target_unit: document.getElementById('bpTargetUnit').value.trim() || "Room 405",
+        target_x: bpClickTargetXY ? bpClickTargetXY[0] : null,
+        target_y: bpClickTargetXY ? bpClickTargetXY[1] : null,
+        image_b64: imgB64
+      };
+      try {
+        const res = await fetch(`${API_BASE}/blueprints/analyze`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (data.blueprint) {
+          drawBlueprintOnCanvas(data.blueprint);
+          if (activeCaseId) fetchIndoorGuidance(activeCaseId);
+        }
+      } catch (e) { console.error("Blueprint analyze failed:", e); }
+    }
+
+    function drawBlueprintOnCanvas(bp) {
+      const canvas = document.getElementById('blueprintCanvas');
+      const ctx = canvas.getContext('2d');
+      const W = canvas.width, H = canvas.height;
+      ctx.fillStyle = "#09090b";
+      ctx.fillRect(0, 0, W, H);
+
+      const grid = bp.walkable_grid || [];
+      const rows = bp.rows || grid.length;
+      const cols = bp.cols || (grid[0] ? grid[0].length : 1);
+      const cw = W / cols, ch = H / rows;
+
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          if (grid[r][c] === 1) {
+            ctx.fillStyle = "#3f3f46";
+            ctx.fillRect(c * cw, r * ch, cw + 0.5, ch + 0.5);
+          }
+        }
+      }
+
+      // Draw room labels
+      ctx.font = "10px monospace";
+      ctx.fillStyle = "#a1a1aa";
+      (bp.rooms || []).forEach(rm => {
+        ctx.fillText(rm.label, rm.x * W - 22, rm.y * H);
+      });
+
+      // Draw A* escape paths
+      const colors = ["#34d399", "#fbbf24", "#60a5fa"];
+      (bp.exit_routes || []).forEach((rt, idx) => {
+        ctx.strokeStyle = colors[idx % colors.length];
+        ctx.lineWidth = idx === 0 ? 3 : 2;
+        ctx.beginPath();
+        (rt.path_norm || []).forEach((pt, pIdx) => {
+          if (pIdx === 0) ctx.moveTo(pt[0] * W, pt[1] * H);
+          else ctx.lineTo(pt[0] * W, pt[1] * H);
+        });
+        ctx.stroke();
+
+        // Exit marker
+        ctx.fillStyle = colors[idx % colors.length];
+        ctx.beginPath();
+        ctx.arc(rt.x * W, rt.y * H, 6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#ffffff";
+        ctx.fillText(`${rt.exit_name} (${rt.distance_m}m)`, Math.min(W - 140, Math.max(6, rt.x * W - 30)), Math.max(12, rt.y * H - 10));
+      });
+
+      // Target marker
+      if (bp.target) {
+        ctx.fillStyle = "#ef4444";
+        ctx.beginPath();
+        ctx.arc(bp.target.x * W, bp.target.y * H, 7, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+
+      const listEl = document.getElementById('bpRoutesList');
+      listEl.innerHTML = (bp.exit_routes || []).map((rt, idx) => `
+        <div class="p-2 bg-black border border-zinc-800 rounded flex justify-between items-center">
+          <span class="${idx === 0 ? 'text-emerald-400 font-bold' : 'text-zinc-300'}">${rt.exit_name}</span>
+          <span class="text-white font-bold">${rt.distance_m} m</span>
+        </div>
+      `).join('');
+    }
+
+    // --- VOLUNTEER ROSTER & SCIPY OPTIMIZER ---
+    async function openVolunteerModal() {
+      document.getElementById('volunteerModal').classList.remove('hidden');
+      try {
+        const res = await fetch(`${API_BASE}/volunteers`);
+        const data = await res.json();
+        renderVolunteerRoster(data.volunteers || []);
+      } catch (e) { console.warn("Volunteer load failed:", e); }
+    }
+    function closeVolunteerModal() { document.getElementById('volunteerModal').classList.add('hidden'); }
+    function renderVolunteerRoster(vols) {
+      const box = document.getElementById('volunteerListBox');
+      box.innerHTML = vols.map(v => `
+        <div class="p-2 bg-black border border-zinc-800 rounded flex justify-between items-center">
+          <div>
+            <div class="text-white font-bold">${v.name} <span class="text-[10px] text-zinc-400">[${v.specialty}]</span></div>
+            <div class="text-[10px] text-zinc-400">GPS: ${v.lat}, ${v.lng} | Floor: ${v.current_floor} | Speed: ${v.speed_kmh} km/h</div>
+          </div>
+          <span class="text-[10px] px-2 py-0.5 rounded bg-emerald-950 text-emerald-400 border border-emerald-800 font-bold">${v.status}</span>
+        </div>
+      `).join('');
+    }
+    async function addVolunteer() {
+      const name = document.getElementById('volName').value.trim();
+      const lat = parseFloat(document.getElementById('volLat').value);
+      const lng = parseFloat(document.getElementById('volLng').value);
+      if (!name || isNaN(lat) || isNaN(lng)) return;
+      try {
+        const res = await fetch(`${API_BASE}/volunteers`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: name,
+            specialty: document.getElementById('volSpec').value.trim() || "Field Responder",
+            lat: lat,
+            lng: lng,
+            current_floor: parseInt(document.getElementById('volFloor').value || "0", 10),
+            speed_kmh: 14.0,
+            status: "AVAILABLE"
+          })
+        });
+        const data = await res.json();
+        renderVolunteerRoster(data.volunteers || []);
+        document.getElementById('volName').value = "";
+        if (activeCaseId) fetchIndoorGuidance(activeCaseId);
+      } catch (e) { console.error("Volunteer save error:", e); }
     }
 
     async function updateAssignmentStatus(assignmentId, status) {

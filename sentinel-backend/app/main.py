@@ -26,6 +26,8 @@ try:
     from triage_fp import FalsePositiveTriageEngine
     from confusion_matrix import ConfusionMatrixTracker
     from indoor_guidance import IndoorGuidanceEngine, infer_indoor_precision
+    from vision_cv import VisionCVEngine
+    from blueprint_analyzer import BlueprintAnalyzer
     from indian_c4i import (
         compute_indian_transit_network,
         parse_indic_tip,
@@ -37,6 +39,8 @@ except ImportError:
     from app.engine.triage_fp import FalsePositiveTriageEngine
     from app.engine.confusion_matrix import ConfusionMatrixTracker
     from app.engine.indoor_guidance import IndoorGuidanceEngine, infer_indoor_precision
+    from app.engine.vision_cv import VisionCVEngine
+    from app.engine.blueprint_analyzer import BlueprintAnalyzer
     from app.engine.indian_c4i import (
         compute_indian_transit_network,
         parse_indic_tip,
@@ -59,6 +63,10 @@ from app.db_sqlite import (
     replace_volunteer_assignments,
     get_volunteer_assignments,
     update_assignment_status,
+    get_all_volunteers,
+    upsert_volunteer,
+    save_building_blueprint,
+    get_building_blueprint,
 )
 
 # Initialize database on module load
@@ -121,6 +129,8 @@ ml_engine = MLClusteringEngine()
 fp_engine = FalsePositiveTriageEngine(spatial_engine)
 matrix_tracker = ConfusionMatrixTracker()
 indoor_engine = IndoorGuidanceEngine()
+vision_engine = VisionCVEngine()
+blueprint_analyzer = BlueprintAnalyzer()
 
 # Pydantic Schemas
 class CaseCreateModel(BaseModel):
@@ -155,6 +165,33 @@ class TipInjectModel(BaseModel):
     unit_room: Optional[str] = None
     nearby_landmarks: Optional[str] = None
     exits_noted: Optional[str] = None
+    image_b64: Optional[str] = None
+
+class VolunteerUpsertModel(BaseModel):
+    id: Optional[str] = None
+    name: str
+    specialty: Optional[str] = "Field Responder"
+    lat: float
+    lng: float
+    current_floor: Optional[int] = 0
+    speed_kmh: Optional[float] = 12.0
+    status: Optional[str] = "AVAILABLE"
+
+class BlueprintAnalyzeModel(BaseModel):
+    building_name: Optional[str] = "Shanti Niketan Apartments"
+    floor_number: Optional[int] = 4
+    width_m: Optional[float] = 40.0
+    height_m: Optional[float] = 24.0
+    image_b64: Optional[str] = None
+    target_unit: Optional[str] = "Room 405"
+    target_x: Optional[float] = None
+    target_y: Optional[float] = None
+    exits: Optional[List[dict]] = None
+
+class VisionAnalyzeModel(BaseModel):
+    image_b64: str
+    case_id: Optional[str] = None
+    case_cloth: Optional[str] = None
 
 class TipVerifyModel(BaseModel):
     outcome: str  # VERIFIED_TRUE | CONFIRMED_FALSE | NEEDS_CROSS_CHECK | ACTIONABLE
@@ -314,11 +351,15 @@ async def inject_tip(tip_input: TipInjectModel, request: Request):
     now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
     sighting_time_str = tip_input.sighting_time or now_str
 
-    # Parse Indic Text (Marathi, Hindi, Hinglish)
+    # Parse Indic/English Text + Auto-Extract Indoor Cues if omitted in form
     raw_message = tip_input.message or ""
     indic_parsed = parse_indic_tip(raw_message)
     processed_message = indic_parsed["translated_summary"] if indic_parsed["is_indic"] else raw_message
     lang_detected = indic_parsed["detected_lang"]
+    text_cues = indic_parsed.get("indoor_cues") or {}
+    eff_wing = tip_input.wing_block or text_cues.get("wing_block")
+    eff_floor = tip_input.floor_number if tip_input.floor_number is not None else text_cues.get("floor_number")
+    eff_unit = tip_input.unit_room or text_cues.get("unit_room")
 
     # Derive reporter fingerprint for spam/burst & distinct-corroboration checks
     rep_fp = tip_input.reporter_fingerprint
@@ -345,9 +386,18 @@ async def inject_tip(tip_input: TipInjectModel, request: Request):
 
     indoor_precision = infer_indoor_precision({
         "building_name": tip_input.building_name,
-        "floor_number": tip_input.floor_number,
-        "unit_room": tip_input.unit_room,
+        "floor_number": eff_floor,
+        "unit_room": eff_unit,
     })
+
+    # Lightweight Computer Vision Analysis (if sighting photo/CCTV crop attached)
+    existing_dhashes = [t.get("image_dhash") for t in existing_tips if t.get("image_dhash")]
+    cv_analysis = vision_engine.analyze_tip_image(
+        tip_input.image_b64,
+        case_cloth=case.get("cloth"),
+        existing_dhashes=existing_dhashes,
+        ref_image_b64=case.get("ref_image_b64"),
+    )
 
     candidate_tip = {
         "id": tip_id,
@@ -363,9 +413,9 @@ async def inject_tip(tip_input: TipInjectModel, request: Request):
         "message": processed_message,
         "base_score": tip_input.score or 50,
         "building_name": tip_input.building_name,
-        "wing_block": tip_input.wing_block,
-        "floor_number": tip_input.floor_number,
-        "unit_room": tip_input.unit_room,
+        "wing_block": eff_wing,
+        "floor_number": eff_floor,
+        "unit_room": eff_unit,
         "nearby_landmarks": tip_input.nearby_landmarks,
         "exits_noted": tip_input.exits_noted,
         "indoor_precision": indoor_precision,
@@ -391,6 +441,7 @@ async def inject_tip(tip_input: TipInjectModel, request: Request):
         indic_parsed=indic_parsed,
         config=triage_cfg,
         now_dt=now_dt,
+        cv_analysis=cv_analysis,
     )
 
     assigned_cluster = tip_cluster_meta.get("cluster_id", -1)
@@ -416,6 +467,8 @@ async def inject_tip(tip_input: TipInjectModel, request: Request):
         "time_decay_weight": triage_result["time_decay_weight"],
         "fp_signals": triage_result["fp_signals"],
         "cross_check_summary": triage_result["cross_check_summary"],
+        "cv_analysis": cv_analysis,
+        "image_dhash": cv_analysis.get("dhash"),
         "reason": reason,
         "cluster_id": assigned_cluster,
         "distance_km": dist_km,
@@ -482,12 +535,22 @@ async def inject_tip(tip_input: TipInjectModel, request: Request):
                     details={"trigger_tip_id": tip_id, "cluster_id": new_c},
                 )
 
-    # 6. Indoor Anti-Escape Guidance & Tactical Volunteer Assignment
+    # 6. Indoor Anti-Escape Guidance (Blueprint A* + SciPy Volunteer Optimizer)
     indoor_guidance = None
     if triage_status != "QUARANTINED" and (
         triage_status == "ACTIONABLE" or indoor_precision != "OUTDOOR_LANDMARK"
     ):
-        indoor_guidance = indoor_engine.build_guidance_plan(current_tip_dict, case, now_dt=now_dt)
+        bp_res = get_building_blueprint(tip_input.building_name, eff_floor)
+        if not bp_res and tip_input.building_name:
+            bp_res = blueprint_analyzer.analyze_floorplan(
+                building_name=tip_input.building_name,
+                floor_number=eff_floor if eff_floor is not None else 1,
+                target_unit=eff_unit,
+            )
+        volunteers = get_all_volunteers()
+        indoor_guidance = indoor_engine.build_guidance_plan(
+            current_tip_dict, case, now_dt=now_dt, blueprint_result=bp_res, volunteers=volunteers
+        )
         replace_volunteer_assignments(tip_id, tip_input.case_id, indoor_guidance["assignments"])
 
     # 7. Real-time WebSocket Broadcast
@@ -514,12 +577,13 @@ async def inject_tip(tip_input: TipInjectModel, request: Request):
         "fp_signals": triage_result["fp_signals"],
         "cross_check_summary": triage_result["cross_check_summary"],
         "building_name": tip_input.building_name,
-        "wing_block": tip_input.wing_block,
-        "floor_number": tip_input.floor_number,
-        "unit_room": tip_input.unit_room,
+        "wing_block": eff_wing,
+        "floor_number": eff_floor,
+        "unit_room": eff_unit,
         "nearby_landmarks": tip_input.nearby_landmarks,
         "exits_noted": tip_input.exits_noted,
         "indoor_precision": indoor_precision,
+        "cv_analysis": cv_analysis,
         "indoor_guidance": indoor_guidance,
         "reason": reason,
         "distance_km": dist_km,
@@ -672,14 +736,91 @@ def get_case_indoor_guidance(case_id: str):
         reverse=True,
     )
 
-    plans = [indoor_engine.build_guidance_plan(t, case, now_dt=now_dt) for t in active_candidates[:3]]
+    volunteers = get_all_volunteers()
+    plans = []
+    for t in active_candidates[:3]:
+        bp_res = get_building_blueprint(t.get("building_name"), t.get("floor_number"))
+        if not bp_res and t.get("building_name"):
+            bp_res = blueprint_analyzer.analyze_floorplan(
+                building_name=t["building_name"],
+                floor_number=t.get("floor_number") if t.get("floor_number") is not None else 1,
+                target_unit=t.get("unit_room"),
+            )
+        plans.append(indoor_engine.build_guidance_plan(
+            t, case, now_dt=now_dt, blueprint_result=bp_res, volunteers=volunteers
+        ))
     assignments = get_volunteer_assignments(case_id)
     return {
         "status": "success",
         "case_id": case_id,
         "guidance_plans": plans,
         "assignments": assignments,
+        "volunteers": volunteers,
     }
+
+
+@app.get("/api/v1/volunteers")
+def list_volunteers():
+    return {"status": "success", "volunteers": get_all_volunteers()}
+
+
+@app.post("/api/v1/volunteers")
+async def add_or_update_volunteer(vol: VolunteerUpsertModel):
+    all_vols = get_all_volunteers()
+    vid = vol.id or f"VOL-{len(all_vols) + 1:02d}"
+    updated = upsert_volunteer({
+        "id": vid,
+        "name": vol.name,
+        "specialty": vol.specialty or "Field Responder",
+        "lat": vol.lat,
+        "lng": vol.lng,
+        "current_floor": vol.current_floor or 0,
+        "speed_kmh": vol.speed_kmh or 12.0,
+        "status": (vol.status or "AVAILABLE").upper(),
+    })
+    return {"status": "success", "volunteer_id": vid, "volunteers": updated}
+
+
+@app.get("/api/v1/blueprints")
+def read_blueprint(building_name: Optional[str] = "Shanti Niketan Apartments", floor_number: int = 4, target_unit: Optional[str] = "Room 405"):
+    bp = get_building_blueprint(building_name, floor_number)
+    if not bp:
+        bp = blueprint_analyzer.analyze_floorplan(
+            building_name=building_name or "Shanti Niketan Apartments",
+            floor_number=floor_number,
+            target_unit=target_unit,
+        )
+    return {"status": "success", "blueprint": bp}
+
+
+@app.post("/api/v1/blueprints/analyze")
+def analyze_and_save_blueprint(req: BlueprintAnalyzeModel):
+    target_xy = (req.target_x, req.target_y) if (req.target_x is not None and req.target_y is not None) else None
+    bp = blueprint_analyzer.analyze_floorplan(
+        building_name=req.building_name or "Shanti Niketan Apartments",
+        floor_number=req.floor_number if req.floor_number is not None else 4,
+        width_m=req.width_m or 40.0,
+        height_m=req.height_m or 24.0,
+        image_b64=req.image_b64,
+        target_xy=target_xy,
+        target_unit=req.target_unit,
+        exits=req.exits,
+    )
+    save_building_blueprint(bp["building_name"], bp["floor_number"], bp["width_m"], bp["height_m"], bp)
+    return {"status": "success", "blueprint": bp}
+
+
+@app.post("/api/v1/vision/analyze")
+def analyze_vision_frame(req: VisionAnalyzeModel):
+    cloth = req.case_cloth
+    ref_img = None
+    if req.case_id:
+        c = get_case_by_id(req.case_id)
+        if c:
+            cloth = cloth or c.get("cloth")
+            ref_img = c.get("ref_image_b64")
+    res = vision_engine.analyze_tip_image(req.image_b64, case_cloth=cloth, ref_image_b64=ref_img)
+    return {"status": "success", "cv_analysis": res}
 
 
 @app.post("/api/v1/assignments/{assignment_id}/status")
