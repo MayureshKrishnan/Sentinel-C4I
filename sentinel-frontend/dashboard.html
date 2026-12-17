@@ -214,6 +214,63 @@
           </div>
         </div>
 
+        <!-- Confusion Matrix & Cross-Check Calibration Panel -->
+        <div class="tech-panel p-4 flex flex-col gap-3" id="confusionMatrixPanel">
+          <div class="text-xs font-bold tracking-widest text-white uppercase flex items-center justify-between border-b border-zinc-800 pb-2">
+            <span class="flex items-center gap-1.5">📊 Confusion Matrix &amp; Accuracy</span>
+            <span id="cmResolvedBadge" class="text-[10px] font-mono text-zinc-300 bg-zinc-900 px-2 py-0.5 rounded border border-zinc-700">0 RESOLVED</span>
+          </div>
+
+          <!-- 2x2 Matrix Grid -->
+          <div class="grid grid-cols-2 gap-2 font-mono text-xs">
+            <div class="bg-emerald-950/35 border border-emerald-800/70 p-2 rounded">
+              <div class="text-[10px] text-emerald-400">TRUE POS (TP)</div>
+              <div class="text-lg font-bold text-white" id="cmTp">0</div>
+              <div class="text-[9px] text-zinc-400">Actionable &rarr; True</div>
+            </div>
+            <div class="bg-red-950/35 border border-red-800/70 p-2 rounded">
+              <div class="text-[10px] text-red-400">FALSE POS (FP)</div>
+              <div class="text-lg font-bold text-white" id="cmFp">0</div>
+              <div class="text-[9px] text-zinc-400">Actionable &rarr; False</div>
+            </div>
+            <div class="bg-amber-950/30 border border-amber-800/70 p-2 rounded">
+              <div class="text-[10px] text-amber-400">FALSE NEG (FN)</div>
+              <div class="text-lg font-bold text-white" id="cmFn">0</div>
+              <div class="text-[9px] text-zinc-400">Flagged &rarr; True</div>
+            </div>
+            <div class="bg-zinc-900/80 border border-zinc-700 p-2 rounded">
+              <div class="text-[10px] text-zinc-300">TRUE NEG (TN)</div>
+              <div class="text-lg font-bold text-white" id="cmTn">0</div>
+              <div class="text-[9px] text-zinc-400">Flagged &rarr; False</div>
+            </div>
+          </div>
+
+          <!-- Live Metrics -->
+          <div class="grid grid-cols-4 gap-1.5 font-mono text-center bg-black/60 border border-zinc-800 p-2 rounded">
+            <div><div class="text-[9px] text-zinc-400">PREC</div><div class="text-xs font-bold text-emerald-400" id="cmPrecision">0%</div></div>
+            <div><div class="text-[9px] text-zinc-400">RECALL</div><div class="text-xs font-bold text-white" id="cmRecall">0%</div></div>
+            <div><div class="text-[9px] text-zinc-400">FPR</div><div class="text-xs font-bold text-red-400" id="cmFpr">0%</div></div>
+            <div><div class="text-[9px] text-zinc-400">ACC</div><div class="text-xs font-bold text-zinc-200" id="cmAcc">0%</div></div>
+          </div>
+
+          <!-- Threshold Tuning & FP vs FN Trade-off -->
+          <div class="border-t border-zinc-800 pt-2 space-y-2 font-mono text-[11px]">
+            <div class="flex items-center justify-between text-zinc-300">
+              <span>Actionable Threshold:</span>
+              <span class="text-white font-bold" id="cfgThreshLabel">70%</span>
+            </div>
+            <input type="range" id="cfgActionableSlider" min="40" max="90" step="5" value="70" oninput="document.getElementById('cfgThreshLabel').innerText = this.value + '%'" class="w-full accent-white">
+            <label class="flex items-center justify-between text-zinc-400 cursor-pointer">
+              <span>Require 2+ Distinct Sources</span>
+              <input type="checkbox" id="cfgDistinctCheck" checked class="accent-emerald-400">
+            </label>
+            <button onclick="saveTriageConfig()" class="w-full py-1.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-600 text-white rounded text-[10px] font-bold uppercase tracking-wider transition">
+              Apply Cross-Check Rules
+            </button>
+            <div id="cmTradeoffTable" class="text-[10px] text-zinc-400 space-y-0.5 pt-1 border-t border-zinc-900"></div>
+          </div>
+        </div>
+
       </div>
 
       <!-- ================= CENTER COLUMN: Tactical Map & Dispatch Directives (Col 4-9) ================= -->
@@ -304,6 +361,17 @@
           </div>
         </div>
 
+        <!-- Exact Indoor Guidance & Anti-Escape Volunteer Dispatch -->
+        <div class="tech-panel p-4 flex flex-col shadow-xl" id="indoorGuidancePanel">
+          <div class="text-xs font-bold tracking-widest text-white uppercase border-b border-zinc-800 pb-2 flex justify-between items-center">
+            <span class="flex items-center gap-2">🏢 Exact Indoor Guidance &amp; Anti-Escape Dispatch</span>
+            <span id="indoorUrgencyBadge" class="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-zinc-900 text-zinc-400 border border-zinc-700">STANDBY</span>
+          </div>
+          <div id="indoor-guidance-feed" class="py-2.5 font-mono text-xs text-zinc-400">
+            <div class="text-center py-3">Awaiting actionable or indoor-specific tip (Building / Wing / Floor / Room)...</div>
+          </div>
+        </div>
+
       </div>
 
       <!-- ================= RIGHT COLUMN: AI Triage Queue & BSA Evidence Ledger (Col 10-12) ================= -->
@@ -321,10 +389,10 @@
           
           <!-- Filter Buttons (Monochromatic Metal & Silver) -->
           <div class="grid grid-cols-4 gap-1.5 mb-3 border-b border-zinc-800 pb-2.5 font-mono text-xs">
-             <button onclick="setTriageFilter('ALL')" id="filterBtnAll" class="py-1.5 text-xs font-bold bg-white text-black border border-white rounded tracking-wider transition text-center shadow">ALL</button>
-             <button onclick="setTriageFilter('HIGH')" id="filterBtnHigh" class="py-1.5 text-xs font-bold bg-red-950/40 text-red-400 border border-red-900 rounded tracking-wider transition hover:bg-red-900/40 text-center">HIGH</button>
-             <button onclick="setTriageFilter('REVIEW')" id="filterBtnReview" class="py-1.5 text-xs font-bold bg-amber-950/40 text-amber-400 border border-amber-900 rounded tracking-wider transition hover:bg-amber-900/40 text-center">REVIEW</button>
-             <button onclick="setTriageFilter('REJECTED')" id="filterBtnRejected" class="py-1.5 text-xs font-bold bg-zinc-900 text-zinc-400 border border-zinc-800 rounded tracking-wider transition hover:bg-zinc-800 text-center">REJECT</button>
+             <button onclick="setTriageFilter('ALL')" id="filterBtnAll" class="py-1.5 text-[11px] font-bold bg-white text-black border border-white rounded tracking-wider transition text-center shadow">ALL</button>
+             <button onclick="setTriageFilter('HIGH')" id="filterBtnHigh" class="py-1.5 text-[11px] font-bold bg-red-950/40 text-red-400 border border-red-900 rounded tracking-wider transition hover:bg-red-900/40 text-center">ACTION</button>
+             <button onclick="setTriageFilter('REVIEW')" id="filterBtnReview" class="py-1.5 text-[11px] font-bold bg-amber-950/40 text-amber-400 border border-amber-900 rounded tracking-wider transition hover:bg-amber-900/40 text-center">CHECK</button>
+             <button onclick="setTriageFilter('REJECTED')" id="filterBtnRejected" class="py-1.5 text-[11px] font-bold bg-zinc-900 text-zinc-400 border border-zinc-800 rounded tracking-wider transition hover:bg-zinc-800 text-center">QUARANT</button>
           </div>
 
           <!-- Triage Cards Feed -->
@@ -829,55 +897,77 @@
 
     function renderFeedItem(tip) {
       const feedContainer = document.getElementById("triage-feed");
-      const displayScore = (tip.final_score !== undefined && tip.final_score !== null) ? tip.final_score : (tip.score !== undefined ? tip.score : 0);
+      const displayScore = (tip.credibility_score !== undefined && tip.credibility_score !== null)
+        ? Math.round(tip.credibility_score)
+        : ((tip.final_score !== undefined && tip.final_score !== null) ? tip.final_score : (tip.score || 0));
+      const fpRisk = (tip.fp_risk_score !== undefined && tip.fp_risk_score !== null) ? Math.round(tip.fp_risk_score) : 0;
+      const statusLabel = tip.triage_status || (tip.tier === 'HIGH' ? 'ACTIONABLE' : (tip.tier === 'REVIEW' ? 'NEEDS_CROSS_CHECK' : 'QUARANTINED'));
 
       const item = document.createElement("div");
-      
-      // Check if original Indic text is present
       const isIndic = tip.lang_detected && tip.lang_detected !== "en";
       const indicBadge = isIndic ? `<span class="bg-zinc-900 text-white border border-zinc-600 px-1 py-0.2 rounded text-[9px] font-mono mr-1">${tip.lang_detected.toUpperCase()}</span>` : "";
 
+      const indoorParts = [
+        tip.building_name,
+        tip.wing_block,
+        (tip.floor_number !== null && tip.floor_number !== undefined) ? `Floor ${tip.floor_number}` : null,
+        tip.unit_room
+      ].filter(Boolean);
+      const indoorPill = indoorParts.length > 0
+        ? `<div class="text-[10px] font-mono text-emerald-300 bg-emerald-950/50 border border-emerald-800/70 px-1.5 py-0.5 rounded mt-1.5 inline-block">🏢 ${indoorParts.join(' &rarr; ')}</div>`
+        : "";
+
+      const sig = tip.fp_signals || {};
+      const fpPills = [];
+      if (sig.impossible_travel_lkp >= 0.8 || sig.impossible_travel_anchor >= 0.8) fpPills.push("Kinematic Conflict");
+      if (sig.spam_duplicate_risk >= 0.4) fpPills.push(`Burst/Dup (${sig.burst_count_15m || 0})`);
+      if (sig.staleness_risk >= 0.4) fpPills.push(`Stale (${sig.age_mins || 0}m)`);
+      if (sig.low_specificity_risk >= 0.6) fpPills.push("Low Specificity");
+      const fpSignalsHtml = fpPills.length > 0
+        ? `<div class="flex flex-wrap gap-1 mt-1">${fpPills.map(p => `<span class="text-[9px] font-mono bg-red-950/70 text-red-300 border border-red-900 px-1 rounded">⚠ ${p}</span>`).join('')}</div>`
+        : "";
+
+      const gtBadge = tip.ground_truth === 'TRUE'
+        ? `<span class="text-[9px] font-mono bg-emerald-500 text-black font-bold px-1.5 py-0.5 rounded">✓ VERIFIED TRUE</span>`
+        : (tip.ground_truth === 'FALSE'
+          ? `<span class="text-[9px] font-mono bg-zinc-700 text-zinc-200 font-bold px-1.5 py-0.5 rounded">✕ CONFIRMED FALSE</span>`
+          : "");
+
+      const verifyButtons = `
+        <div class="mt-2 pt-2 border-t border-zinc-800/80 flex items-center justify-between gap-1 font-mono text-[10px]">
+          <button onclick="verifyTipOutcome('${tip.id}', 'VERIFIED_TRUE')" class="flex-1 py-1 bg-emerald-950/70 hover:bg-emerald-800 text-emerald-300 border border-emerald-800 rounded font-bold transition">✓ True</button>
+          <button onclick="verifyTipOutcome('${tip.id}', 'CONFIRMED_FALSE')" class="flex-1 py-1 bg-red-950/60 hover:bg-red-800 text-red-300 border border-red-900 rounded font-bold transition">✕ False</button>
+          <button onclick="verifyTipOutcome('${tip.id}', 'NEEDS_CROSS_CHECK')" class="flex-1 py-1 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-700 rounded transition">↻ Check</button>
+        </div>
+      `;
+
       if (tip.tier === 'HIGH') {
         item.className = "p-3 bg-red-950/30 border border-red-600/70 rounded-lg shadow animate-[fadeIn_0.3s_ease-out]";
-        item.innerHTML = `
-          <div class="flex items-center justify-between text-xs font-mono">
-            <span class="text-red-400 font-bold">[${displayScore}% HIGH]</span>
-            <span class="text-[11px] text-zinc-300">${tip.signal_type || 'Visual Sighting'}</span>
-          </div>
-          <div class="text-xs text-white font-medium mt-1 leading-snug">${indicBadge}${tip.message || 'Visual sighting reported'}</div>
-          <div class="text-[11px] text-zinc-400 font-mono mt-1.5 flex justify-between">
-            <span>By: <strong class="text-zinc-200">${tip.source}</strong></span>
-            <span>Dist: <strong class="text-white">${tip.distance_km || '0'} km</strong></span>
-          </div>
-          <div class="text-[10px] text-emerald-400 font-mono font-bold mt-1.5 bg-black/80 px-1.5 py-0.5 rounded border border-emerald-800 inline-block">
-            CORROBORATED (CLUSTER #${tip.cluster_id !== undefined ? tip.cluster_id : 0})
-          </div>
-        `;
       } else if (tip.tier === 'REVIEW') {
         item.className = "p-3 bg-amber-950/20 border border-amber-700/60 rounded-lg shadow animate-[fadeIn_0.3s_ease-out]";
-        item.innerHTML = `
-          <div class="flex items-center justify-between text-xs font-mono">
-            <span class="text-amber-400 font-bold">[${displayScore}% REVIEW]</span>
-            <span class="text-[11px] text-zinc-300">${tip.signal_type || 'Tip'}</span>
-          </div>
-          <div class="text-xs text-zinc-100 font-medium mt-1 leading-snug">${indicBadge}${tip.message || 'Tip received'}</div>
-          <div class="text-[11px] text-zinc-400 font-mono mt-1.5 flex justify-between">
-            <span>By: <strong class="text-zinc-200">${tip.source}</strong></span>
-            <span>Dist: <strong class="text-white">${tip.distance_km || '0'} km</strong></span>
-          </div>
-          <div class="text-[10px] text-amber-500 font-mono mt-1.5 bg-amber-950/60 px-1.5 py-0.5 rounded border border-amber-800/80 inline-block">
-            ${tip.reason || 'Awaiting Corroboration'}
-          </div>
-        `;
       } else {
-        item.className = "p-2.5 bg-zinc-950 border border-zinc-800 rounded-lg opacity-80 animate-[fadeIn_0.3s_ease-out]";
-        item.innerHTML = `
-          <div class="text-xs font-mono text-zinc-400"><span class="text-red-500 font-bold">[0% REJECTED]</span> ${tip.source}: ${tip.message}</div>
-          <div class="text-[10px] text-red-400 font-mono mt-1 bg-red-950/80 px-1.5 py-0.5 rounded border border-red-900 inline-block font-semibold">
-            ${tip.reason || 'EXCEEDS PHYSICAL LIMITS'}
-          </div>
-        `;
+        item.className = "p-2.5 bg-zinc-950 border border-zinc-800 rounded-lg opacity-90 animate-[fadeIn_0.3s_ease-out]";
       }
+
+      const statusColor = tip.tier === 'HIGH' ? 'text-red-400' : (tip.tier === 'REVIEW' ? 'text-amber-400' : 'text-zinc-400');
+      item.innerHTML = `
+        <div class="flex items-center justify-between text-[11px] font-mono gap-1">
+          <span class="${statusColor} font-bold">[${displayScore}%] ${statusLabel}</span>
+          <span class="text-[10px] text-zinc-400">FP:${fpRisk}%</span>
+        </div>
+        <div class="text-xs text-white font-medium mt-1 leading-snug">${indicBadge}${tip.message || 'Sighting reported'}</div>
+        ${indoorPill}
+        ${fpSignalsHtml}
+        <div class="text-[10px] text-zinc-400 font-mono mt-1.5 flex justify-between">
+          <span>By: <strong class="text-zinc-200">${tip.source}</strong></span>
+          <span>Dist: <strong class="text-white">${tip.distance_km || '0'} km</strong></span>
+        </div>
+        <div class="flex items-center justify-between gap-1 mt-1.5">
+          <span class="text-[9px] text-zinc-300 font-mono bg-black/80 px-1.5 py-0.5 rounded border border-zinc-800 truncate" title="${tip.reason || ''}">${tip.reason || 'Evaluated'}</span>
+          ${gtBadge}
+        </div>
+        ${verifyButtons}
+      `;
 
       feedContainer.appendChild(item);
     }
@@ -1112,9 +1202,195 @@
         renderMapMarkers();
         renderAuditLog(c, currentCaseTips);
         renderResourceOptimizer(c, currentCaseTips);
+        fetchConfusionMatrix(id);
+        fetchIndoorGuidance(id);
 
       } catch (e) {
         console.error("Error loading tips:", e);
+      }
+    }
+
+    async function verifyTipOutcome(tipId, outcome) {
+      let movedExit = null;
+      if (outcome === 'VERIFIED_TRUE') {
+        // Optional quick field note if subject already moved toward an exit
+        const note = window.prompt("Optional field note (or exit direction if moving, leave blank if spotted at target):", "");
+        if (note && note.trim()) movedExit = note.trim();
+      }
+      try {
+        const res = await fetch(`${API_BASE}/tips/${tipId}/verify`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            outcome: outcome,
+            actor_type: "OPERATOR",
+            actor_id: "CMD-OP1",
+            reason_code: outcome,
+            note: movedExit || "",
+            moved_exit_direction: movedExit
+          })
+        });
+        if (res.ok && activeCaseId) {
+          await selectCase(activeCaseId);
+        }
+      } catch (err) {
+        console.error("Tip verification failed:", err);
+      }
+    }
+
+    async function fetchConfusionMatrix(caseId) {
+      try {
+        const res = await fetch(`${API_BASE}/cases/${caseId}/confusion-matrix`);
+        const data = await res.json();
+        if (data.status !== "success") return;
+
+        const m = data.matrix || {};
+        const met = data.metrics || {};
+        document.getElementById('cmTp').innerText = m.tp ?? 0;
+        document.getElementById('cmFp').innerText = m.fp ?? 0;
+        document.getElementById('cmFn').innerText = m.fn ?? 0;
+        document.getElementById('cmTn').innerText = m.tn ?? 0;
+        document.getElementById('cmResolvedBadge').innerText = `${data.resolved_total || 0} RESOLVED`;
+
+        document.getElementById('cmPrecision').innerText = `${met.precision_pct ?? 0}%`;
+        document.getElementById('cmRecall').innerText = `${met.recall_pct ?? 0}%`;
+        document.getElementById('cmFpr').innerText = `${met.fpr_pct ?? 0}%`;
+        document.getElementById('cmAcc').innerText = `${met.accuracy_pct ?? 0}%`;
+
+        if (data.config) {
+          const thr = Math.round(data.config.actionable_threshold || 70);
+          document.getElementById('cfgActionableSlider').value = thr;
+          document.getElementById('cfgThreshLabel').innerText = `${thr}%`;
+          document.getElementById('cfgDistinctCheck').checked = !!data.config.require_distinct_corroboration;
+        }
+
+        const tradeDiv = document.getElementById('cmTradeoffTable');
+        if (tradeDiv && Array.isArray(data.threshold_tradeoffs)) {
+          const rows = data.threshold_tradeoffs.map(r =>
+            `<div class="flex justify-between"><span>T=${r.threshold}%</span><span>FP:${r.fp} FN:${r.fn}</span><span class="text-zinc-300">P:${r.precision_pct}% R:${r.recall_pct}%</span></div>`
+          ).join('');
+          tradeDiv.innerHTML = `<div class="text-zinc-500 uppercase mb-0.5">FP vs FN Threshold Sensitivity:</div>${rows}`;
+        }
+      } catch (e) {
+        console.warn("Confusion matrix load error:", e);
+      }
+    }
+
+    async function saveTriageConfig() {
+      const thresh = parseFloat(document.getElementById('cfgActionableSlider').value || "70");
+      const reqDistinct = document.getElementById('cfgDistinctCheck').checked;
+      try {
+        await fetch(`${API_BASE}/triage/config`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            actionable_threshold: thresh,
+            quarantine_fp_threshold: 60.0,
+            require_distinct_corroboration: reqDistinct,
+            cluster_eps_km: 0.6,
+            cluster_time_window_mins: 45.0,
+            decay_lambda_per_min: 0.015
+          })
+        });
+        if (activeCaseId) fetchConfusionMatrix(activeCaseId);
+      } catch (e) {
+        console.error("Save triage config failed:", e);
+      }
+    }
+
+    async function fetchIndoorGuidance(caseId) {
+      const feed = document.getElementById('indoor-guidance-feed');
+      const badge = document.getElementById('indoorUrgencyBadge');
+      try {
+        const res = await fetch(`${API_BASE}/cases/${caseId}/indoor-guidance`);
+        const data = await res.json();
+        const plans = data.guidance_plans || [];
+        const assignments = data.assignments || [];
+
+        if (plans.length === 0) {
+          badge.className = "text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-zinc-900 text-zinc-400 border border-zinc-700";
+          badge.innerText = "STANDBY";
+          feed.innerHTML = `<div class="text-center py-3 text-zinc-500">No active indoor-hierarchy or actionable target yet.</div>`;
+          return;
+        }
+
+        const primary = plans[0];
+        const urgColors = {
+          "LOCK_TARGET_NOW": "bg-emerald-950 text-emerald-300 border-emerald-700",
+          "CLOSING_WINDOW": "bg-red-950 text-red-300 border-red-700 animate-pulse",
+          "LIKELY_IN_TRANSIT": "bg-amber-950 text-amber-300 border-amber-700",
+          "PERIMETER_EXPANSION": "bg-zinc-900 text-zinc-300 border-zinc-600"
+        };
+        badge.className = `text-[10px] font-mono font-bold px-2 py-0.5 rounded border ${urgColors[primary.urgency_state] || urgColors.LOCK_TARGET_NOW}`;
+        badge.innerText = primary.urgency_state;
+
+        const queueHtml = (primary.priority_queue || []).map(q => `
+          <div class="p-2 bg-black/70 border border-zinc-800 rounded flex items-start gap-2">
+            <span class="px-1.5 py-0.5 rounded bg-white text-black font-bold text-[10px]">P${q.priority}</span>
+            <div class="flex-1">
+              <div class="text-white font-bold text-[11px]">${q.zone}</div>
+              <div class="text-zinc-400 text-[10px] leading-snug">${q.instruction}</div>
+            </div>
+          </div>
+        `).join('');
+
+        const tipAssignments = assignments.filter(a => a.tip_id === primary.tip_id);
+        const asnList = tipAssignments.length > 0 ? tipAssignments : (primary.assignments || []);
+        const asnHtml = asnList.map(a => `
+          <div class="p-2 bg-zinc-900/70 border border-zinc-700 rounded flex flex-col gap-1">
+            <div class="flex justify-between items-center">
+              <span class="text-white font-bold text-[11px]">${a.unit_label}</span>
+              <span class="text-[9px] px-1.5 py-0.5 rounded bg-black border border-zinc-600 text-zinc-300">${a.status || 'DISPATCHED'}</span>
+            </div>
+            <div class="text-zinc-300 text-[10px] leading-snug">${a.instructions}</div>
+            ${a.id ? `
+            <div class="flex gap-1 pt-1">
+              <button onclick="updateAssignmentStatus('${a.id}', 'ON_SITE')" class="px-2 py-0.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded text-[9px] border border-zinc-600">On Site</button>
+              <button onclick="updateAssignmentStatus('${a.id}', 'CLEARED')" class="px-2 py-0.5 bg-zinc-800 hover:bg-zinc-700 text-amber-300 rounded text-[9px] border border-amber-800">Cleared (Empty)</button>
+              <button onclick="updateAssignmentStatus('${a.id}', 'CONFIRMED_SIGHTING')" class="px-2 py-0.5 bg-emerald-950 hover:bg-emerald-800 text-emerald-300 rounded text-[9px] border border-emerald-700">Found Subject</button>
+            </div>` : ''}
+          </div>
+        `).join('');
+
+        feed.innerHTML = `
+          <div class="space-y-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-2 bg-black/80 p-2.5 rounded border border-zinc-700">
+              <div>
+                <div class="text-white font-bold text-xs">🎯 ${primary.target_label}</div>
+                <div class="text-[10px] text-amber-300 font-bold mt-0.5">${primary.urgency_banner}</div>
+              </div>
+              <div class="text-right">
+                <div class="text-[10px] text-zinc-400">Window Rem: <strong class="text-white">${primary.window_remaining_sec}s</strong></div>
+                <div class="text-[10px] text-zinc-400">Escape Risk: <strong class="text-red-400">${primary.escape_probability_pct}%</strong></div>
+              </div>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
+              <div class="space-y-1.5">
+                <div class="text-[10px] text-zinc-400 uppercase font-bold">Target-First Priority Queue</div>
+                ${queueHtml}
+              </div>
+              <div class="space-y-1.5">
+                <div class="text-[10px] text-zinc-400 uppercase font-bold">Volunteer Unit Assignments</div>
+                ${asnHtml}
+              </div>
+            </div>
+          </div>
+        `;
+      } catch (e) {
+        console.warn("Indoor guidance load error:", e);
+      }
+    }
+
+    async function updateAssignmentStatus(assignmentId, status) {
+      try {
+        await fetch(`${API_BASE}/assignments/${assignmentId}/status`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: status })
+        });
+        if (activeCaseId) fetchIndoorGuidance(activeCaseId);
+      } catch (e) {
+        console.error("Assignment update failed:", e);
       }
     }
 
@@ -1174,15 +1450,11 @@
           const payload = JSON.parse(event.data);
           if (payload.type === "NEW_TIP") {
             if (payload.case_id === activeCaseId) {
-              currentCaseTips.unshift(payload);
-              renderTriageFeed();
-              renderMapMarkers();
-
-              const c = currentCases.find(x => x.id === activeCaseId);
-              if (c) {
-                renderAuditLog(c, currentCaseTips);
-                renderResourceOptimizer(c, currentCaseTips);
-              }
+              selectCase(activeCaseId);
+            }
+          } else if (payload.type === "TIP_VERIFIED" || payload.type === "ASSIGNMENT_UPDATED") {
+            if (!payload.case_id || payload.case_id === activeCaseId) {
+              selectCase(activeCaseId);
             }
           } else if (payload.type === "NEW_CASE") {
             fetchCases();

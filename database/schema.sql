@@ -1,4 +1,7 @@
--- Sentinel V2 Database Schema (PostgreSQL) - Schema v3
+-- Sentinel V3 Database Schema (PostgreSQL + PostGIS) - Schema v4
+-- Includes: False-Positive Triage, Confusion Matrix Verification, and Indoor Anti-Escape Guidance
+
+CREATE EXTENSION IF NOT EXISTS postgis;
 
 -- APP ROLE (Non-owner, NOLOGIN, no bypass RLS)
 DO $$ BEGIN
@@ -64,31 +67,172 @@ CREATE TABLE sentinel.refresh_tokens (
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE sentinel.cases (
+    id VARCHAR(32) PRIMARY KEY,
+    name VARCHAR(255) NOT NULL,
+    age VARCHAR(32) DEFAULT 'Unknown',
+    lkp TEXT NOT NULL,
+    lkp_lat DOUBLE PRECISION NOT NULL CHECK (lkp_lat >= -90 AND lkp_lat <= 90),
+    lkp_lng DOUBLE PRECISION NOT NULL CHECK (lkp_lng >= -180 AND lkp_lng <= 180),
+    lkp_geom GEOGRAPHY(POINT, 4326),
+    last_seen_time TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    med TEXT,
+    cloth TEXT,
+    v_max_kmh DOUBLE PRECISION NOT NULL DEFAULT 5.0,
+    mobility_profile VARCHAR(50) NOT NULL DEFAULT 'STANDARD',
+    status VARCHAR(50) NOT NULL DEFAULT 'ACTIVE',
+    jurisdiction_id UUID REFERENCES sentinel.jurisdictions(id) ON DELETE RESTRICT,
+    cctns_fir VARCHAR(100),
+    police_station VARCHAR(255),
+    bns_section VARCHAR(255),
+    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE sentinel.triage_config (
+    id VARCHAR(32) PRIMARY KEY DEFAULT 'DEFAULT',
+    actionable_threshold NUMERIC(5,2) NOT NULL DEFAULT 70.0,
+    quarantine_fp_threshold NUMERIC(5,2) NOT NULL DEFAULT 60.0,
+    require_distinct_corroboration BOOLEAN NOT NULL DEFAULT TRUE,
+    cluster_eps_km DOUBLE PRECISION NOT NULL DEFAULT 0.6,
+    cluster_time_window_mins DOUBLE PRECISION NOT NULL DEFAULT 45.0,
+    decay_lambda_per_min DOUBLE PRECISION NOT NULL DEFAULT 0.015,
+    updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE sentinel.tips (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    external_id VARCHAR(64),
+    case_id VARCHAR(32) REFERENCES sentinel.cases(id) ON DELETE CASCADE,
+    -- Legacy + Unified Triage Status
     status VARCHAR(50) NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'CONFIRMED', 'REJECTED', 'EXPIRED', 'ESCALATED')),
+    triage_status VARCHAR(50) NOT NULL DEFAULT 'NEEDS_CROSS_CHECK' CHECK (
+        triage_status IN ('ACTIONABLE', 'NEEDS_CROSS_CHECK', 'QUARANTINED', 'VERIFIED_TRUE', 'CONFIRMED_FALSE')
+    ),
+    tier VARCHAR(20) NOT NULL DEFAULT 'REVIEW' CHECK (tier IN ('HIGH', 'REVIEW', 'REJECTED')),
+    initial_predicted_actionable BOOLEAN NOT NULL DEFAULT FALSE,
+    ground_truth VARCHAR(20) NOT NULL DEFAULT 'UNKNOWN' CHECK (ground_truth IN ('UNKNOWN', 'TRUE', 'FALSE')),
     version INT NOT NULL DEFAULT 1,
     signal_type VARCHAR(50) NOT NULL,
     is_simulated BOOLEAN NOT NULL DEFAULT FALSE,
     jurisdiction_id UUID REFERENCES sentinel.jurisdictions(id) ON DELETE RESTRICT,
     lat DOUBLE PRECISION CHECK (lat >= -90 AND lat <= 90),
     lng DOUBLE PRECISION CHECK (lng >= -180 AND lng <= 180),
+    geom GEOGRAPHY(POINT, 4326),
+    sighting_time TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     source VARCHAR(255),
+    reporter_type VARCHAR(50) DEFAULT 'citizen',
+    reporter_fingerprint VARCHAR(128),
     score INT CHECK (score >= 0 AND score <= 100),
+    fp_risk_score NUMERIC(5,2) NOT NULL DEFAULT 0.0 CHECK (fp_risk_score >= 0 AND fp_risk_score <= 100),
+    credibility_score NUMERIC(5,2) NOT NULL DEFAULT 50.0 CHECK (credibility_score >= 0 AND credibility_score <= 100),
+    time_decay_weight NUMERIC(6,4) NOT NULL DEFAULT 1.0,
+    cluster_id INT NOT NULL DEFAULT -1,
+    distance_km DOUBLE PRECISION DEFAULT 0.0,
+    fp_signals JSONB NOT NULL DEFAULT '{}'::jsonb,
+    cross_check_summary JSONB NOT NULL DEFAULT '{}'::jsonb,
+    -- Granular Indoor Hierarchy
+    building_name VARCHAR(255),
+    wing_block VARCHAR(100),
+    floor_number INT,
+    unit_room VARCHAR(100),
+    nearby_landmarks TEXT,
+    exits_noted TEXT,
+    indoor_precision VARCHAR(40) NOT NULL DEFAULT 'OUTDOOR_LANDMARK' CHECK (
+        indoor_precision IN ('EXACT_UNIT', 'FLOOR_ONLY', 'BUILDING_ONLY', 'OUTDOOR_LANDMARK')
+    ),
     message TEXT,
+    original_text TEXT,
+    lang_detected VARCHAR(64) DEFAULT 'en',
+    sha256_hash VARCHAR(64),
+    resolved_at TIMESTAMPTZ,
+    resolved_by UUID REFERENCES sentinel.users(id) ON DELETE RESTRICT,
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE INDEX idx_tips_geom ON sentinel.tips USING GIST (geom);
+CREATE INDEX idx_tips_case_time ON sentinel.tips (case_id, sighting_time DESC);
+CREATE INDEX idx_tips_triage_status ON sentinel.tips (triage_status, ground_truth);
 
 CREATE TABLE sentinel.tip_decisions (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     tip_id UUID REFERENCES sentinel.tips(id) ON DELETE RESTRICT,
     user_id UUID REFERENCES sentinel.users(id) ON DELETE RESTRICT,
-    decision VARCHAR(50) NOT NULL CHECK (decision IN ('CONFIRMED', 'REJECTED', 'ESCALATED')),
+    decision VARCHAR(50) NOT NULL CHECK (decision IN ('CONFIRMED', 'REJECTED', 'ESCALATED', 'VERIFIED_TRUE', 'CONFIRMED_FALSE', 'REOPENED')),
     reason_code VARCHAR(100) NOT NULL,
     note TEXT,
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
+
+-- Immutable Triage & Cross-Check Transition History (no tip is ever silently lost)
+CREATE TABLE sentinel.tip_status_history (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tip_id UUID REFERENCES sentinel.tips(id) ON DELETE RESTRICT,
+    from_status VARCHAR(50),
+    to_status VARCHAR(50) NOT NULL,
+    actor_type VARCHAR(30) NOT NULL CHECK (actor_type IN ('SYSTEM', 'OPERATOR', 'VOLUNTEER')),
+    actor_id VARCHAR(128),
+    reason_code VARCHAR(100) NOT NULL,
+    details JSONB NOT NULL DEFAULT '{}'::jsonb,
+    entry_hash VARCHAR(64) NOT NULL,
+    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Indoor Building & Chokepoint Registry for Anti-Escape Guidance
+CREATE TABLE sentinel.building_chokepoints (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    building_name VARCHAR(255) NOT NULL,
+    geom GEOGRAPHY(POINT, 4326),
+    total_floors INT DEFAULT 1,
+    exits_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    stairwells_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    elevators_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    corridor_avg_m DOUBLE PRECISION NOT NULL DEFAULT 25.0,
+    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Tactical Volunteer Assignments (Target-First + Exit Containment)
+CREATE TABLE sentinel.volunteer_assignments (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    case_id VARCHAR(32) REFERENCES sentinel.cases(id) ON DELETE CASCADE,
+    tip_id UUID REFERENCES sentinel.tips(id) ON DELETE CASCADE,
+    unit_label VARCHAR(80) NOT NULL,
+    role_type VARCHAR(40) NOT NULL CHECK (role_type IN ('TARGET_SWEEP', 'ADJACENT_SWEEP', 'EXIT_CONTAINMENT', 'PERIMETER_INTERCEPT')),
+    priority_rank INT NOT NULL DEFAULT 1,
+    target_building VARCHAR(255),
+    target_wing VARCHAR(100),
+    target_floor INT,
+    target_unit VARCHAR(100),
+    exit_chokepoint VARCHAR(255),
+    urgency_state VARCHAR(40) NOT NULL,
+    window_remaining_sec DOUBLE PRECISION,
+    instructions TEXT NOT NULL,
+    status VARCHAR(30) NOT NULL DEFAULT 'DISPATCHED' CHECK (status IN ('DISPATCHED', 'EN_ROUTE', 'ON_SITE', 'CLEARED', 'CONFIRMED_SIGHTING')),
+    assigned_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    completed_at TIMESTAMPTZ
+);
+
+-- Live Confusion Matrix View over Resolved Tips
+CREATE OR REPLACE VIEW sentinel.v_confusion_matrix AS
+WITH counts AS (
+    SELECT
+        case_id,
+        COUNT(*) FILTER (WHERE initial_predicted_actionable = TRUE  AND ground_truth = 'TRUE')  AS tp,
+        COUNT(*) FILTER (WHERE initial_predicted_actionable = TRUE  AND ground_truth = 'FALSE') AS fp,
+        COUNT(*) FILTER (WHERE initial_predicted_actionable = FALSE AND ground_truth = 'FALSE') AS tn,
+        COUNT(*) FILTER (WHERE initial_predicted_actionable = FALSE AND ground_truth = 'TRUE')  AS fn,
+        COUNT(*) FILTER (WHERE ground_truth = 'UNKNOWN') AS pending_count
+    FROM sentinel.tips
+    GROUP BY case_id
+)
+SELECT
+    case_id,
+    tp, fp, tn, fn, pending_count,
+    ROUND(COALESCE(tp::numeric / NULLIF(tp + fp, 0), 0), 4) AS precision_score,
+    ROUND(COALESCE(tp::numeric / NULLIF(tp + fn, 0), 0), 4) AS recall_score,
+    ROUND(COALESCE(fp::numeric / NULLIF(fp + tn, 0), 0), 4) AS false_positive_rate,
+    ROUND(COALESCE((tp + tn)::numeric / NULLIF(tp + fp + tn + fn, 0), 0), 4) AS accuracy_score
+FROM counts;
 
 CREATE TABLE sentinel.idempotency_keys (
     key VARCHAR(255) PRIMARY KEY,
@@ -111,6 +255,11 @@ CREATE TABLE sentinel.audit_log (
 -- -----------------------------------------------------------------------------
 -- ROW LEVEL SECURITY (RLS)
 -- -----------------------------------------------------------------------------
+ALTER TABLE sentinel.cases ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sentinel.triage_config ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sentinel.tip_status_history ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sentinel.building_chokepoints ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sentinel.volunteer_assignments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sentinel.jurisdictions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sentinel.users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sentinel.user_jurisdictions ENABLE ROW LEVEL SECURITY;
@@ -120,6 +269,11 @@ ALTER TABLE sentinel.tip_decisions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sentinel.idempotency_keys ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sentinel.audit_log ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE sentinel.cases FORCE ROW LEVEL SECURITY;
+ALTER TABLE sentinel.triage_config FORCE ROW LEVEL SECURITY;
+ALTER TABLE sentinel.tip_status_history FORCE ROW LEVEL SECURITY;
+ALTER TABLE sentinel.building_chokepoints FORCE ROW LEVEL SECURITY;
+ALTER TABLE sentinel.volunteer_assignments FORCE ROW LEVEL SECURITY;
 ALTER TABLE sentinel.jurisdictions FORCE ROW LEVEL SECURITY;
 ALTER TABLE sentinel.users FORCE ROW LEVEL SECURITY;
 ALTER TABLE sentinel.user_jurisdictions FORCE ROW LEVEL SECURITY;
@@ -171,6 +325,11 @@ CREATE POLICY tip_decisions_access ON sentinel.tip_decisions
 
 CREATE POLICY select_audit ON sentinel.audit_log FOR SELECT TO sentinel_app USING (true);
 CREATE POLICY all_idempotency ON sentinel.idempotency_keys TO sentinel_app USING (true) WITH CHECK (true);
+CREATE POLICY cases_access ON sentinel.cases TO sentinel_app USING (true) WITH CHECK (true);
+CREATE POLICY triage_config_access ON sentinel.triage_config TO sentinel_app USING (true) WITH CHECK (true);
+CREATE POLICY tip_history_access ON sentinel.tip_status_history TO sentinel_app USING (true) WITH CHECK (true);
+CREATE POLICY chokepoints_access ON sentinel.building_chokepoints TO sentinel_app USING (true) WITH CHECK (true);
+CREATE POLICY volunteer_assign_access ON sentinel.volunteer_assignments TO sentinel_app USING (true) WITH CHECK (true);
 
 -- Grants
 GRANT SELECT ON sentinel.jurisdictions TO sentinel_app;
@@ -178,8 +337,14 @@ GRANT SELECT, INSERT ON sentinel.users TO sentinel_app;
 GRANT UPDATE (failed_logins, locked_until, mfa_enabled, mfa_secret, updated_at) ON sentinel.users TO sentinel_app;
 GRANT SELECT ON sentinel.user_jurisdictions TO sentinel_app;
 GRANT SELECT, INSERT, UPDATE ON sentinel.refresh_tokens TO sentinel_app;
+GRANT SELECT, INSERT, UPDATE ON sentinel.cases TO sentinel_app;
+GRANT SELECT, INSERT, UPDATE ON sentinel.triage_config TO sentinel_app;
 GRANT SELECT, INSERT, UPDATE ON sentinel.tips TO sentinel_app;
 GRANT SELECT, INSERT ON sentinel.tip_decisions TO sentinel_app;
+GRANT SELECT, INSERT ON sentinel.tip_status_history TO sentinel_app;
+GRANT SELECT, INSERT, UPDATE ON sentinel.building_chokepoints TO sentinel_app;
+GRANT SELECT, INSERT, UPDATE ON sentinel.volunteer_assignments TO sentinel_app;
+GRANT SELECT ON sentinel.v_confusion_matrix TO sentinel_app;
 GRANT SELECT, INSERT ON sentinel.idempotency_keys TO sentinel_app;
 GRANT SELECT ON sentinel.audit_log TO sentinel_app; 
 

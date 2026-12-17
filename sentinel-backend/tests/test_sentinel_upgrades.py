@@ -1,0 +1,261 @@
+"""
+Unit & Integration Tests for SENTINEL False-Positive Triage,
+Confusion Matrix Analytics, and Indoor Anti-Escape Guidance.
+Uses an isolated temporary SQLite DB path so sentinel.db is untouched.
+"""
+
+import os
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+BACKEND_DIR = os.path.join(ROOT, "sentinel-backend")
+ENGINE_DIR = os.path.join(ROOT, "sentinel-engine")
+for p in (BACKEND_DIR, ENGINE_DIR):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+# Point SQLite DB to a temporary file before importing app.main
+_tmp_dir = tempfile.TemporaryDirectory()
+import app.db_sqlite as db_sqlite
+db_sqlite.DB_PATH = os.path.join(_tmp_dir.name, "test_sentinel.db")
+db_sqlite.init_db()
+
+from fastapi.testclient import TestClient
+from app.main import app
+from triage_fp import FalsePositiveTriageEngine
+from ml_clustering import MLClusteringEngine
+from confusion_matrix import ConfusionMatrixTracker
+from indoor_guidance import IndoorGuidanceEngine
+
+
+class SentinelUpgradeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.client = TestClient(app)
+
+    def test_1_spatiotemporal_distinct_corroboration_and_spam_filter(self):
+        """
+        Single-source rapid burst should be QUARANTINED as spam/duplicate,
+        whereas two distinct reporters in the same area & time window should corroborate to ACTIONABLE.
+        """
+        case_res = self.client.post("/api/v1/cases", json={
+            "name": "Test Subject Alpha",
+            "age": "12",
+            "lkp": "Dadar West",
+            "lkp_lat": 19.0178,
+            "lkp_lng": 72.8478,
+            "v_max_kmh": 5.0,
+        })
+        self.assertEqual(case_res.status_code, 200)
+        case_id = case_res.json()["case"]["id"]
+
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+        # Tip 1 from Reporter A (single source -> NEEDS_CROSS_CHECK)
+        r1 = self.client.post("/api/v1/tips/inject", json={
+            "case_id": case_id,
+            "lat": 19.0190,
+            "lng": 72.8440,
+            "source": "Citizen_A",
+            "reporter_fingerprint": "fp-alpha",
+            "signal_type": "Visual Sighting",
+            "message": "Boy in blue school uniform seen entering Shanti Niketan Apartments",
+            "sighting_time": now_str,
+            "building_name": "Shanti Niketan Apartments",
+            "wing_block": "Wing B",
+            "floor_number": 4,
+            "unit_room": "Room 405",
+            "exits_noted": "West Stairwell, Main Gate",
+        })
+        self.assertEqual(r1.status_code, 200)
+        tip1 = r1.json()["tip"]
+        self.assertEqual(tip1["triage_status"], "NEEDS_CROSS_CHECK")
+        self.assertIsNotNone(tip1["indoor_guidance"])
+        self.assertIn("Floor 4", tip1["indoor_guidance"]["target_label"])
+
+        # Duplicate spam from same Reporter A -> QUARANTINED
+        r_dup = self.client.post("/api/v1/tips/inject", json={
+            "case_id": case_id,
+            "lat": 19.0190,
+            "lng": 72.8440,
+            "source": "Citizen_A",
+            "reporter_fingerprint": "fp-alpha",
+            "signal_type": "Visual Sighting",
+            "message": "Boy in blue school uniform seen entering Shanti Niketan Apartments",
+            "sighting_time": now_str,
+        })
+        self.assertEqual(r_dup.status_code, 200)
+        self.assertEqual(r_dup.json()["tip"]["triage_status"], "QUARANTINED")
+
+        # Tip 2 from distinct Reporter B nearby -> Corroborates & promotes to ACTIONABLE
+        r2 = self.client.post("/api/v1/tips/inject", json={
+            "case_id": case_id,
+            "lat": 19.0192,
+            "lng": 72.8441,
+            "source": "Shopkeeper_B",
+            "reporter_fingerprint": "fp-beta",
+            "signal_type": "Visual Sighting",
+            "message": "Saw minor in blue shirt going to 4th floor Wing B Shanti Niketan Apartments",
+            "sighting_time": now_str,
+            "building_name": "Shanti Niketan Apartments",
+            "wing_block": "Wing B",
+            "floor_number": 4,
+            "unit_room": "Room 405",
+            "exits_noted": "West Stairwell, Main Gate",
+        })
+        self.assertEqual(r2.status_code, 200)
+        tip2 = r2.json()["tip"]
+        self.assertEqual(tip2["triage_status"], "ACTIONABLE")
+        self.assertTrue(tip2["initial_predicted_actionable"])
+        self.assertGreaterEqual(tip2["cross_check_summary"]["distinct_reporters"], 2)
+
+        # Impossible travel tip (Delhi, >1100 km away) -> QUARANTINED
+        r_far = self.client.post("/api/v1/tips/inject", json={
+            "case_id": case_id,
+            "lat": 28.6139,
+            "lng": 77.2090,
+            "source": "Citizen_Far",
+            "reporter_fingerprint": "fp-far",
+            "signal_type": "Visual Sighting",
+            "message": "Spotted near India Gate",
+            "sighting_time": now_str,
+        })
+        self.assertEqual(r_far.status_code, 200)
+        self.assertEqual(r_far.json()["tip"]["triage_status"], "QUARANTINED")
+
+        # Verify outcomes & check Confusion Matrix (TP=1, TN=2, FN=1 if tip1 verified true or FP if false)
+        v_tp = self.client.post(f"/api/v1/tips/{tip2['id']}/verify", json={
+            "outcome": "VERIFIED_TRUE",
+            "actor_type": "VOLUNTEER",
+            "actor_id": "VOL-01",
+            "note": "Found on Floor 4 outside Room 405",
+        })
+        self.assertEqual(v_tp.status_code, 200)
+
+        v_tn = self.client.post(f"/api/v1/tips/{r_far.json()['tip']['id']}/verify", json={
+            "outcome": "CONFIRMED_FALSE",
+            "actor_type": "OPERATOR",
+            "actor_id": "CMD-OP1",
+        })
+        self.assertEqual(v_tn.status_code, 200)
+
+        cm_res = self.client.get(f"/api/v1/cases/{case_id}/confusion-matrix")
+        self.assertEqual(cm_res.status_code, 200)
+        cm = cm_res.json()
+        self.assertEqual(cm["matrix"]["tp"], 1)
+        self.assertEqual(cm["matrix"]["tn"], 1)
+        self.assertEqual(cm["metrics"]["precision_pct"], 100.0)
+        self.assertGreater(len(cm["threshold_tradeoffs"]), 0)
+
+        # Check Indoor Guidance endpoint & assignment status update
+        ig_res = self.client.get(f"/api/v1/cases/{case_id}/indoor-guidance")
+        self.assertEqual(ig_res.status_code, 200)
+        ig = ig_res.json()
+        self.assertGreater(len(ig["guidance_plans"]), 0)
+        self.assertGreater(len(ig["assignments"]), 0)
+        asn_id = ig["assignments"][0]["id"]
+        st_res = self.client.post(f"/api/v1/assignments/{asn_id}/status", json={"status": "ON_SITE"})
+        self.assertEqual(st_res.status_code, 200)
+
+        # Check immutable tip history audit trail
+        hist_res = self.client.get(f"/api/v1/cases/{case_id}/tip-history")
+        self.assertEqual(hist_res.status_code, 200)
+        self.assertGreaterEqual(len(hist_res.json()["history"]), 4)
+
+    def test_2_indoor_urgency_window_transitions(self):
+        engine = IndoorGuidanceEngine()
+        case = {"id": "C1", "v_max_kmh": 5.0, "med": "None", "cloth": "Blue shirt"}
+        now = datetime(2026, 12, 17, 12, 0, 0)
+
+        # Fresh sighting on Floor 4 -> LOCK_TARGET_NOW
+        fresh_tip = {
+            "id": "T1",
+            "building_name": "Sunrise Tower",
+            "wing_block": "A",
+            "floor_number": 4,
+            "unit_room": "405",
+            "exits_noted": "Main Lobby, East Stairwell",
+            "sighting_time": (now - timedelta(seconds=15)).strftime("%Y-%m-%d %H:%M:%S"),
+            "message": "Standing outside Room 405",
+        }
+        p1 = engine.build_guidance_plan(fresh_tip, case, now_dt=now)
+        self.assertEqual(p1["urgency_state"], "LOCK_TARGET_NOW")
+        self.assertEqual(p1["assignments"][0]["role_type"], "TARGET_SWEEP")
+        self.assertIn("404", p1["adjacent_units"])
+        self.assertIn("406", p1["adjacent_units"])
+
+        # Sighting 3.5 minutes ago -> LIKELY_IN_TRANSIT (exit containment first!)
+        aging_tip = {**fresh_tip, "sighting_time": (now - timedelta(minutes=3, seconds=30)).strftime("%Y-%m-%d %H:%M:%S")}
+        p2 = engine.build_guidance_plan(aging_tip, case, now_dt=now)
+        self.assertEqual(p2["urgency_state"], "LIKELY_IN_TRANSIT")
+        self.assertEqual(p2["assignments"][0]["role_type"], "EXIT_CONTAINMENT")
+
+    def test_3_anchor_conflict_and_confusion_matrix_math(self):
+        tracker = ConfusionMatrixTracker()
+        sample_tips = [
+            {"initial_predicted_actionable": True, "ground_truth": "TRUE", "credibility_score": 82, "fp_risk_score": 10, "cross_check_summary": {"distinct_reporters": 2}},
+            {"initial_predicted_actionable": True, "ground_truth": "FALSE", "credibility_score": 72, "fp_risk_score": 20, "cross_check_summary": {"distinct_reporters": 2}},
+            {"initial_predicted_actionable": False, "ground_truth": "FALSE", "credibility_score": 25, "fp_risk_score": 80, "cross_check_summary": {"distinct_reporters": 1}},
+            {"initial_predicted_actionable": False, "ground_truth": "TRUE", "credibility_score": 65, "fp_risk_score": 15, "cross_check_summary": {"distinct_reporters": 2}},
+        ]
+        res = tracker.compute_metrics(sample_tips)
+        self.assertEqual(res["matrix"], {"tp": 1, "fp": 1, "tn": 1, "fn": 1})
+        self.assertEqual(res["metrics"]["precision_pct"], 50.0)
+        self.assertEqual(res["metrics"]["recall_pct"], 50.0)
+        self.assertEqual(res["metrics"]["fpr_pct"], 50.0)
+        self.assertEqual(res["metrics"]["accuracy_pct"], 50.0)
+
+        tradeoffs = tracker.simulate_threshold_tradeoffs(sample_tips, thresholds=[60, 80])
+        # At T=80: only the TP tip (cred=82) is predicted positive -> FP drops to 0, FN stays 1
+        row_80 = [r for r in tradeoffs if r["threshold"] == 80][0]
+        self.assertEqual(row_80["fp"], 0)
+        self.assertEqual(row_80["fn"], 1)
+
+    def test_4_anchor_conflict_and_existing_endpoints_compatibility(self):
+        # Verify seeded cases, isochrone, transit chokepoints, and BSA Sec-63 certificate still work
+        self.assertEqual(self.client.get("/api/v1/cases").status_code, 200)
+        self.assertEqual(self.client.get("/api/v1/cases/CASE-01/isochrone").status_code, 200)
+        self.assertEqual(self.client.get("/api/v1/cases/CASE-01/transit-chokepoints").status_code, 200)
+        self.assertEqual(self.client.get("/api/v1/cases/CASE-01/bsa-certificate").status_code, 200)
+
+        # Verify anchor conflict: if subject is confirmed at Dadar at T, a tip 30 km away at T+2m is QUARANTINED
+        fp = FalsePositiveTriageEngine()
+        now = datetime(2026, 12, 17, 14, 0, 0)
+        case = {"id": "C2", "lkp_lat": 19.0178, "lkp_lng": 72.8478, "last_seen_time": "2026-12-17 09:00:00", "v_max_kmh": 5.0}
+        confirmed_anchor = {
+            "id": "T-ANCHOR",
+            "lat": 19.0178,
+            "lng": 72.8478,
+            "sighting_time": "2026-12-17 13:58:00",
+            "created_at": "2026-12-17 13:58:00",
+            "ground_truth": "TRUE",
+            "triage_status": "VERIFIED_TRUE",
+        }
+        conflicting_tip = {
+            "id": "T-NEW",
+            "lat": 19.2800,
+            "lng": 72.8600,
+            "sighting_time": "2026-12-17 14:00:00",
+            "created_at": "2026-12-17 14:00:00",
+            "message": "Seen near Mira Road station in blue shirt",
+            "source": "Citizen_X",
+            "reporter_fingerprint": "fp-x",
+            "signal_type": "Visual Sighting",
+            "base_score": 60,
+        }
+        res = fp.evaluate_tip(
+            tip=conflicting_tip,
+            case=case,
+            existing_tips=[confirmed_anchor],
+            cluster_meta={"cluster_id": -1, "distinct_reporters": 1, "temporal_neighbors": 0},
+            now_dt=now,
+        )
+        self.assertEqual(res["triage_status"], "QUARANTINED")
+        self.assertGreaterEqual(res["fp_signals"]["impossible_travel_anchor"], 0.95)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

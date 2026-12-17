@@ -23,6 +23,9 @@ if os.path.exists(engine_path) and engine_path not in sys.path:
 try:
     from spatial_math import SpatialMathEngine
     from ml_clustering import MLClusteringEngine
+    from triage_fp import FalsePositiveTriageEngine
+    from confusion_matrix import ConfusionMatrixTracker
+    from indoor_guidance import IndoorGuidanceEngine, infer_indoor_precision
     from indian_c4i import (
         compute_indian_transit_network,
         parse_indic_tip,
@@ -31,6 +34,9 @@ try:
 except ImportError:
     from app.engine.spatial_math import SpatialMathEngine
     from app.engine.ml_clustering import MLClusteringEngine
+    from app.engine.triage_fp import FalsePositiveTriageEngine
+    from app.engine.confusion_matrix import ConfusionMatrixTracker
+    from app.engine.indoor_guidance import IndoorGuidanceEngine, infer_indoor_precision
     from app.engine.indian_c4i import (
         compute_indian_transit_network,
         parse_indic_tip,
@@ -42,8 +48,17 @@ from app.db_sqlite import (
     get_case_by_id,
     create_case,
     get_tips_by_case,
+    get_tip_by_id,
     insert_tip,
-    update_tip_clustering
+    update_tip_clustering,
+    log_tip_status_change,
+    get_tip_history,
+    update_tip_verification,
+    get_triage_config,
+    update_triage_config,
+    replace_volunteer_assignments,
+    get_volunteer_assignments,
+    update_assignment_status,
 )
 
 # Initialize database on module load
@@ -103,6 +118,9 @@ class ConnectionManager:
 manager = ConnectionManager()
 spatial_engine = SpatialMathEngine()
 ml_engine = MLClusteringEngine()
+fp_engine = FalsePositiveTriageEngine(spatial_engine)
+matrix_tracker = ConfusionMatrixTracker()
+indoor_engine = IndoorGuidanceEngine()
 
 # Pydantic Schemas
 class CaseCreateModel(BaseModel):
@@ -124,11 +142,38 @@ class TipInjectModel(BaseModel):
     lat: float
     lng: float
     source: Optional[str] = "Anonymous Citizen"
+    reporter_type: Optional[str] = "citizen"
+    reporter_fingerprint: Optional[str] = None
     signal_type: Optional[str] = "Visual Sighting"
     message: Optional[str] = ""
     score: Optional[int] = 50
     confidence: Optional[float] = 0.8
     sighting_time: Optional[str] = None
+    building_name: Optional[str] = None
+    wing_block: Optional[str] = None
+    floor_number: Optional[int] = None
+    unit_room: Optional[str] = None
+    nearby_landmarks: Optional[str] = None
+    exits_noted: Optional[str] = None
+
+class TipVerifyModel(BaseModel):
+    outcome: str  # VERIFIED_TRUE | CONFIRMED_FALSE | NEEDS_CROSS_CHECK | ACTIONABLE
+    actor_type: Optional[str] = "OPERATOR"  # OPERATOR | VOLUNTEER
+    actor_id: Optional[str] = "CMD-OP1"
+    reason_code: Optional[str] = "FIELD_VERIFICATION"
+    note: Optional[str] = ""
+    moved_exit_direction: Optional[str] = None
+
+class TriageConfigModel(BaseModel):
+    actionable_threshold: float = 70.0
+    quarantine_fp_threshold: float = 60.0
+    require_distinct_corroboration: bool = True
+    cluster_eps_km: float = 0.6
+    cluster_time_window_mins: float = 45.0
+    decay_lambda_per_min: float = 0.015
+
+class AssignmentStatusModel(BaseModel):
+    status: str  # DISPATCHED | EN_ROUTE | ON_SITE | CLEARED | CONFIRMED_SIGHTING
 
 # --- Health Check Endpoints ---
 @app.get("/health")
@@ -255,7 +300,7 @@ def list_tips_for_case(case_id: str):
     return {"status": "success", "case_id": case_id, "tips": tips}
 
 @app.post("/api/v1/tips/inject")
-async def inject_tip(tip_input: TipInjectModel):
+async def inject_tip(tip_input: TipInjectModel, request: Request):
     # 1. Resolve Case Context
     case = get_case_by_id(tip_input.case_id)
     if not case:
@@ -265,7 +310,8 @@ async def inject_tip(tip_input: TipInjectModel):
         case = all_cases[0]
         tip_input.case_id = case["id"]
 
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now_dt = datetime.now()
+    now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
     sighting_time_str = tip_input.sighting_time or now_str
 
     # Parse Indic Text (Marathi, Hindi, Hinglish)
@@ -274,117 +320,177 @@ async def inject_tip(tip_input: TipInjectModel):
     processed_message = indic_parsed["translated_summary"] if indic_parsed["is_indic"] else raw_message
     lang_detected = indic_parsed["detected_lang"]
 
-    # Calculate actual elapsed hours from LKP
-    elapsed_hours = 2.0
-    if case.get("last_seen_time"):
-        try:
-            t_lkp = datetime.strptime(case["last_seen_time"], "%Y-%m-%d %H:%M:%S")
-            diff_hours = (datetime.now() - t_lkp).total_seconds() / 3600.0
-            elapsed_hours = max(0.5, diff_hours)
-        except Exception:
-            elapsed_hours = 2.0
+    # Derive reporter fingerprint for spam/burst & distinct-corroboration checks
+    rep_fp = tip_input.reporter_fingerprint
+    if not rep_fp:
+        client_host = request.client.host if request.client else "local"
+        ua = request.headers.get("user-agent", "")
+        src_key = tip_input.source or "Anonymous Citizen"
+        if src_key != "Anonymous Citizen":
+            rep_fp = hashlib.sha256(f"{src_key}|{client_host}".encode("utf-8")).hexdigest()[:16]
+        else:
+            rep_fp = hashlib.sha256(f"{client_host}|{ua}".encode("utf-8")).hexdigest()[:16]
 
-    lkp_coords = (float(case["lkp_lat"]), float(case["lkp_lng"]))
-    tip_coords = (float(tip_input.lat), float(tip_input.lng))
-    v_max = float(case.get("v_max_kmh") or 5.0)
-
-    # Calculate Haversine Distance
-    dist_km = spatial_engine.haversine_distance(lkp_coords[0], lkp_coords[1], tip_coords[0], tip_coords[1])
-    req_speed = round(dist_km / max(0.1, elapsed_hours), 1)
-
-    # Multi-Modal Velocity Hypothesis (Pedestrian vs Vehicular Corridor vs Impossible)
-    is_pedestrian = (req_speed <= (v_max * 1.35))
-    is_vehicular = (req_speed > (v_max * 1.35) and req_speed <= 110.0)
-    is_physically_impossible = (req_speed > 110.0)
-
-    # 3. Layer 2: Scikit-Learn DBSCAN Clustering
+    # 2. Spatio-Temporal Clustering + False-Positive Triage Config
+    triage_cfg = get_triage_config()
     existing_tips = get_tips_by_case(tip_input.case_id)
-    tip_id = f"TIP-{len(existing_tips) + 1:03d}"
+    # Generate monotonic unique ID even if rows were ever deleted
+    max_num = 0
+    for et in existing_tips:
+        try:
+            max_num = max(max_num, int(str(et["id"]).split("-")[-1]))
+        except Exception:
+            pass
+    tip_id = f"{tip_input.case_id}-TIP-{max(len(existing_tips), max_num) + 1:03d}"
 
-    # Run clustering over all tips for this case
-    all_tips_for_clustering = [
-        {"id": t["id"], "lat": t["lat"], "lng": t["lng"]} 
-        for t in existing_tips
-    ]
-    all_tips_for_clustering.append({"id": tip_id, "lat": tip_input.lat, "lng": tip_input.lng})
+    indoor_precision = infer_indoor_precision({
+        "building_name": tip_input.building_name,
+        "floor_number": tip_input.floor_number,
+        "unit_room": tip_input.unit_room,
+    })
 
-    # Cluster radius 0.6 km
-    clusters = ml_engine.find_clusters(all_tips_for_clustering, eps_km=0.6, min_samples=2)
-    assigned_cluster = clusters.get(tip_id, -1)
-
-    # 4. Layer 3: Final Credibility Scoring
-    if is_pedestrian:
-        is_feasible = True
-        final_score = ml_engine.calculate_final_score(
-            is_feasible=True,
-            cluster_id=assigned_cluster,
-            base_trust=tip_input.score or 50
-        )
-        if final_score >= 75:
-            tier = "HIGH"
-            reason = "Corroborated by DBSCAN Cluster & Physically Feasible"
-        else:
-            tier = "REVIEW"
-            reason = "Pedestrian Feasible (Awaiting Corroboration)"
-    elif is_vehicular:
-        # Vehicular transit sighting: keep in REVIEW tier with highway flag
-        is_feasible = True
-        base_s = 45 if assigned_cluster == -1 else 82
-        final_score = base_s
-        if assigned_cluster != -1:
-            tier = "HIGH"
-            reason = f"Corroborated Highway Transit Cluster #{assigned_cluster} ({req_speed} km/h)"
-        else:
-            tier = "REVIEW"
-            reason = f"Vehicular Transit Sighting ({req_speed} km/h Highway Corridor Anomaly)"
-    else:
-        is_feasible = False
-        final_score = 0
-        tier = "REJECTED"
-        reason = f"EXCEEDS PHYSICAL LIMITS (Requires {req_speed} km/h)"
-
-    # Compute SHA-256 for BSA Sec 63 digital chain-of-custody
-    raw_hash_seed = f"{tip_id}|{tip_input.case_id}|{tip_input.lat}|{tip_input.lng}|{now_str}|{final_score}|{tier}|{tip_input.source}"
-    sha256_hash = hashlib.sha256(raw_hash_seed.encode('utf-8')).hexdigest()
-
-    # Prepare tip record
-    current_tip_dict = {
+    candidate_tip = {
         "id": tip_id,
         "case_id": tip_input.case_id,
         "source": tip_input.source or "Anonymous Citizen",
+        "reporter_type": tip_input.reporter_type or "citizen",
+        "reporter_fingerprint": rep_fp,
         "signal_type": tip_input.signal_type or "Visual Sighting",
         "sighting_time": sighting_time_str,
+        "created_at": now_str,
         "lat": tip_input.lat,
         "lng": tip_input.lng,
         "message": processed_message,
         "base_score": tip_input.score or 50,
+        "building_name": tip_input.building_name,
+        "wing_block": tip_input.wing_block,
+        "floor_number": tip_input.floor_number,
+        "unit_room": tip_input.unit_room,
+        "nearby_landmarks": tip_input.nearby_landmarks,
+        "exits_noted": tip_input.exits_noted,
+        "indoor_precision": indoor_precision,
+    }
+
+    all_tips_for_clustering = existing_tips + [candidate_tip]
+    st_clusters = ml_engine.find_spatiotemporal_clusters(
+        all_tips_for_clustering,
+        eps_km=float(triage_cfg.get("cluster_eps_km", 0.6)),
+        time_window_mins=float(triage_cfg.get("cluster_time_window_mins", 45.0)),
+        min_samples=2,
+        decay_lambda=float(triage_cfg.get("decay_lambda_per_min", 0.015)),
+        now_dt=now_dt,
+    )
+    tip_cluster_meta = st_clusters.get(tip_id, {"cluster_id": -1})
+
+    # 3. False-Positive & Credibility Evaluation
+    triage_result = fp_engine.evaluate_tip(
+        tip=candidate_tip,
+        case=case,
+        existing_tips=existing_tips,
+        cluster_meta=tip_cluster_meta,
+        indic_parsed=indic_parsed,
+        config=triage_cfg,
+        now_dt=now_dt,
+    )
+
+    assigned_cluster = tip_cluster_meta.get("cluster_id", -1)
+    final_score = triage_result["final_score"]
+    tier = triage_result["tier"]
+    triage_status = triage_result["triage_status"]
+    reason = triage_result["reason"]
+    dist_km = triage_result["distance_km"]
+
+    # Compute SHA-256 for BSA Sec 63 digital chain-of-custody
+    raw_hash_seed = f"{tip_id}|{tip_input.case_id}|{tip_input.lat}|{tip_input.lng}|{now_str}|{final_score}|{triage_status}|{tip_input.source}"
+    sha256_hash = hashlib.sha256(raw_hash_seed.encode('utf-8')).hexdigest()
+
+    current_tip_dict = {
+        **candidate_tip,
         "final_score": final_score,
         "tier": tier,
+        "triage_status": triage_status,
+        "initial_predicted_actionable": triage_result["initial_predicted_actionable"],
+        "ground_truth": "UNKNOWN",
+        "fp_risk_score": triage_result["fp_risk_score"],
+        "credibility_score": triage_result["credibility_score"],
+        "time_decay_weight": triage_result["time_decay_weight"],
+        "fp_signals": triage_result["fp_signals"],
+        "cross_check_summary": triage_result["cross_check_summary"],
         "reason": reason,
         "cluster_id": assigned_cluster,
-        "distance_km": round(dist_km, 2),
+        "distance_km": dist_km,
         "original_text": raw_message if indic_parsed["is_indic"] else None,
         "lang_detected": lang_detected,
         "sha256_hash": sha256_hash,
-        "created_at": now_str
     }
 
-    # 5. Persistent DB Write
+    # 4. Persistent DB Write & Immutable Status Audit Entry
     insert_tip(current_tip_dict)
+    log_tip_status_change(
+        tip_id=tip_id,
+        case_id=tip_input.case_id,
+        from_status=None,
+        to_status=triage_status,
+        actor_type="SYSTEM",
+        actor_id="SENTINEL_TRIAGE_V3",
+        reason_code="INITIAL_TRIAGE",
+        details={
+            "fp_risk_score": triage_result["fp_risk_score"],
+            "credibility_score": triage_result["credibility_score"],
+            "cluster_id": assigned_cluster,
+            "reason": reason,
+        },
+    )
 
-    # Re-evaluate previous tips if newly formed cluster changed their scores
+    # 5. Cross-Check Re-Evaluation of unresolved prior tips if newly corroborated
     for t in existing_tips:
-        new_c = clusters.get(t["id"], -1)
-        if new_c != t.get("cluster_id"):
-            re_score = ml_engine.calculate_final_score(
-                is_feasible=(t.get("tier") != "REJECTED"),
-                cluster_id=new_c,
-                base_trust=t.get("base_score", 50)
+        if t.get("ground_truth") in ("TRUE", "FALSE"):
+            continue
+        new_meta = st_clusters.get(t["id"], {"cluster_id": -1})
+        new_c = new_meta.get("cluster_id", -1)
+        if new_c != t.get("cluster_id") or new_meta.get("distinct_reporters", 1) != (t.get("cross_check_summary") or {}).get("distinct_reporters", 1):
+            re_eval = fp_engine.evaluate_tip(
+                tip=t,
+                case=case,
+                existing_tips=[x for x in all_tips_for_clustering if x["id"] != t["id"]],
+                cluster_meta=new_meta,
+                config=triage_cfg,
+                now_dt=now_dt,
             )
-            re_tier = "HIGH" if re_score >= 75 else ("REVIEW" if re_score > 0 else "REJECTED")
-            update_tip_clustering(t["id"], new_c, re_score, re_tier)
+            prev_status = t.get("triage_status")
+            new_status = re_eval["triage_status"]
+            update_tip_clustering(
+                tip_id=t["id"],
+                cluster_id=new_c,
+                final_score=re_eval["final_score"],
+                tier=re_eval["tier"],
+                triage_status=new_status,
+                credibility_score=re_eval["credibility_score"],
+                fp_risk_score=re_eval["fp_risk_score"],
+                cross_check_summary=re_eval["cross_check_summary"],
+                reason=re_eval["reason"],
+            )
+            if new_status != prev_status:
+                log_tip_status_change(
+                    tip_id=t["id"],
+                    case_id=tip_input.case_id,
+                    from_status=prev_status,
+                    to_status=new_status,
+                    actor_type="SYSTEM",
+                    actor_id="SENTINEL_CROSSCHECK_V3",
+                    reason_code="CORROBORATION_REEVAL",
+                    details={"trigger_tip_id": tip_id, "cluster_id": new_c},
+                )
 
-    # 6. Real-time WebSocket Broadcast
+    # 6. Indoor Anti-Escape Guidance & Tactical Volunteer Assignment
+    indoor_guidance = None
+    if triage_status != "QUARANTINED" and (
+        triage_status == "ACTIONABLE" or indoor_precision != "OUTDOOR_LANDMARK"
+    ):
+        indoor_guidance = indoor_engine.build_guidance_plan(current_tip_dict, case, now_dt=now_dt)
+        replace_volunteer_assignments(tip_id, tip_input.case_id, indoor_guidance["assignments"])
+
+    # 7. Real-time WebSocket Broadcast
     broadcast_data = {
         "type": "NEW_TIP",
         "id": tip_id,
@@ -392,25 +498,204 @@ async def inject_tip(tip_input: TipInjectModel):
         "lat": tip_input.lat,
         "lng": tip_input.lng,
         "source": current_tip_dict["source"],
+        "reporter_type": current_tip_dict["reporter_type"],
         "signal_type": current_tip_dict["signal_type"],
+        "sighting_time": sighting_time_str,
         "message": current_tip_dict["message"],
         "score": final_score,
+        "final_score": final_score,
+        "credibility_score": triage_result["credibility_score"],
+        "fp_risk_score": triage_result["fp_risk_score"],
+        "time_decay_weight": triage_result["time_decay_weight"],
         "tier": tier,
+        "triage_status": triage_status,
+        "initial_predicted_actionable": triage_result["initial_predicted_actionable"],
+        "ground_truth": "UNKNOWN",
+        "fp_signals": triage_result["fp_signals"],
+        "cross_check_summary": triage_result["cross_check_summary"],
+        "building_name": tip_input.building_name,
+        "wing_block": tip_input.wing_block,
+        "floor_number": tip_input.floor_number,
+        "unit_room": tip_input.unit_room,
+        "nearby_landmarks": tip_input.nearby_landmarks,
+        "exits_noted": tip_input.exits_noted,
+        "indoor_precision": indoor_precision,
+        "indoor_guidance": indoor_guidance,
         "reason": reason,
-        "distance_km": round(dist_km, 2),
+        "distance_km": dist_km,
         "cluster_id": assigned_cluster,
         "lang_detected": lang_detected,
         "sha256_hash": sha256_hash,
-        "created_at": now_str
+        "created_at": now_str,
     }
     await manager.broadcast(broadcast_data)
 
     return {
         "status": "success",
-        "message": "Tip processed through 3-Layer Credibility Engine with Indic NLP & Multi-modal Velocity",
+        "message": "Tip processed through False-Positive Triage, Spatio-Temporal Cross-Check & Indoor Guidance Engine",
         "tip": broadcast_data,
-        "indic_analysis": indic_parsed
+        "indic_analysis": indic_parsed,
+        "indoor_guidance": indoor_guidance,
     }
+
+
+@app.post("/api/v1/tips/{tip_id}/verify")
+async def verify_tip_outcome(tip_id: str, req: TipVerifyModel):
+    """
+    Operator or field volunteer verifies a tip outcome (VERIFIED_TRUE, CONFIRMED_FALSE,
+    NEEDS_CROSS_CHECK, ACTIONABLE), updating the Confusion Matrix and audit trail.
+    """
+    tip = get_tip_by_id(tip_id)
+    if not tip:
+        raise HTTPException(status_code=404, detail="Tip not found.")
+
+    valid_outcomes = {"VERIFIED_TRUE", "CONFIRMED_FALSE", "NEEDS_CROSS_CHECK", "ACTIONABLE"}
+    outcome = req.outcome.upper().strip()
+    if outcome not in valid_outcomes:
+        raise HTTPException(status_code=400, detail=f"Invalid outcome. Must be one of {sorted(valid_outcomes)}")
+
+    prev_status = tip.get("triage_status") or "NEEDS_CROSS_CHECK"
+    if outcome == "VERIFIED_TRUE":
+        ground_truth = "TRUE"
+        tier = "HIGH"
+        reason_text = f"VERIFIED TRUE by {req.actor_type} ({req.actor_id}): {req.note or req.reason_code}"
+    elif outcome == "CONFIRMED_FALSE":
+        ground_truth = "FALSE"
+        tier = "REJECTED"
+        reason_text = f"CONFIRMED FALSE by {req.actor_type} ({req.actor_id}): {req.note or req.reason_code}"
+    elif outcome == "ACTIONABLE":
+        ground_truth = "UNKNOWN"
+        tier = "HIGH"
+        reason_text = f"ESCALATED TO ACTIONABLE by {req.actor_type} ({req.actor_id}): {req.note or req.reason_code}"
+    else:
+        ground_truth = "UNKNOWN"
+        tier = "REVIEW"
+        reason_text = f"RETURNED FOR CROSS-CHECK by {req.actor_type} ({req.actor_id}): {req.note or req.reason_code}"
+
+    if req.moved_exit_direction:
+        reason_text += f" | Subject moved via: {req.moved_exit_direction}"
+
+    update_tip_verification(
+        tip_id=tip_id,
+        triage_status=outcome,
+        tier=tier,
+        ground_truth=ground_truth,
+        resolved_by=req.actor_id or "CMD-OP1",
+        reason=reason_text,
+    )
+    log_tip_status_change(
+        tip_id=tip_id,
+        case_id=tip["case_id"],
+        from_status=prev_status,
+        to_status=outcome,
+        actor_type=(req.actor_type or "OPERATOR").upper(),
+        actor_id=req.actor_id or "CMD-OP1",
+        reason_code=req.reason_code or "FIELD_VERIFICATION",
+        details={"note": req.note, "moved_exit_direction": req.moved_exit_direction, "ground_truth": ground_truth},
+    )
+
+    all_tips = get_tips_by_case(tip["case_id"])
+    cm_data = matrix_tracker.compute_metrics(all_tips)
+    await manager.broadcast({
+        "type": "TIP_VERIFIED",
+        "tip_id": tip_id,
+        "case_id": tip["case_id"],
+        "triage_status": outcome,
+        "ground_truth": ground_truth,
+        "confusion_matrix": cm_data,
+    })
+
+    return {
+        "status": "success",
+        "tip_id": tip_id,
+        "previous_status": prev_status,
+        "triage_status": outcome,
+        "ground_truth": ground_truth,
+        "confusion_matrix": cm_data,
+    }
+
+
+@app.get("/api/v1/cases/{case_id}/confusion-matrix")
+def get_case_confusion_matrix(case_id: str):
+    case = get_case_by_id(case_id)
+    if not case:
+        raise HTTPException(status_code=404, detail="Case folder not found.")
+    tips = get_tips_by_case(case_id)
+    cfg = get_triage_config()
+    summary = matrix_tracker.compute_metrics(tips)
+    tradeoffs = matrix_tracker.simulate_threshold_tradeoffs(
+        tips,
+        quarantine_fp_threshold=float(cfg.get("quarantine_fp_threshold", 60.0)),
+        require_distinct_corroboration=bool(cfg.get("require_distinct_corroboration", True)),
+    )
+    return {
+        "status": "success",
+        "case_id": case_id,
+        "config": cfg,
+        **summary,
+        "threshold_tradeoffs": tradeoffs,
+    }
+
+
+@app.get("/api/v1/triage/config")
+def read_triage_config():
+    return {"status": "success", "config": get_triage_config()}
+
+
+@app.put("/api/v1/triage/config")
+def save_triage_config(cfg: TriageConfigModel):
+    updated = update_triage_config(cfg.model_dump() if hasattr(cfg, "model_dump") else cfg.dict())
+    return {"status": "success", "config": updated}
+
+
+@app.get("/api/v1/cases/{case_id}/indoor-guidance")
+def get_case_indoor_guidance(case_id: str):
+    case = get_case_by_id(case_id)
+    if not case:
+        raise HTTPException(status_code=404, detail="Case folder not found.")
+    tips = get_tips_by_case(case_id)
+    now_dt = datetime.now()
+    active_candidates = [
+        t for t in tips
+        if t.get("triage_status") not in ("QUARANTINED", "CONFIRMED_FALSE")
+        and t.get("tier") != "REJECTED"
+        and (t.get("building_name") or t.get("floor_number") is not None or t.get("unit_room") or t.get("triage_status") in ("ACTIONABLE", "VERIFIED_TRUE"))
+    ]
+    # Prioritize VERIFIED_TRUE / ACTIONABLE + highest credibility + most exact indoor precision
+    precision_rank = {"EXACT_UNIT": 3, "FLOOR_ONLY": 2, "BUILDING_ONLY": 1, "OUTDOOR_LANDMARK": 0}
+    active_candidates.sort(
+        key=lambda t: (
+            1 if t.get("triage_status") in ("ACTIONABLE", "VERIFIED_TRUE") else 0,
+            precision_rank.get(t.get("indoor_precision") or "OUTDOOR_LANDMARK", 0),
+            float(t.get("credibility_score") or t.get("final_score") or 0),
+        ),
+        reverse=True,
+    )
+
+    plans = [indoor_engine.build_guidance_plan(t, case, now_dt=now_dt) for t in active_candidates[:3]]
+    assignments = get_volunteer_assignments(case_id)
+    return {
+        "status": "success",
+        "case_id": case_id,
+        "guidance_plans": plans,
+        "assignments": assignments,
+    }
+
+
+@app.post("/api/v1/assignments/{assignment_id}/status")
+async def update_volunteer_assignment(assignment_id: str, req: AssignmentStatusModel):
+    valid = {"DISPATCHED", "EN_ROUTE", "ON_SITE", "CLEARED", "CONFIRMED_SIGHTING"}
+    st = req.status.upper().strip()
+    if st not in valid:
+        raise HTTPException(status_code=400, detail=f"Invalid assignment status. Allowed: {sorted(valid)}")
+    update_assignment_status(assignment_id, st)
+    await manager.broadcast({"type": "ASSIGNMENT_UPDATED", "assignment_id": assignment_id, "status": st})
+    return {"status": "success", "assignment_id": assignment_id, "status_value": st}
+
+
+@app.get("/api/v1/cases/{case_id}/tip-history")
+def read_case_tip_history(case_id: str, tip_id: Optional[str] = None):
+    return {"status": "success", "case_id": case_id, "history": get_tip_history(case_id, tip_id=tip_id)}
 
 # --- WebSocket Endpoint ---
 @app.websocket("/ws/dashboard")

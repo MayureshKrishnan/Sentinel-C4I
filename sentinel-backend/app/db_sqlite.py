@@ -1,6 +1,7 @@
 import sqlite3
 import os
 import json
+import hashlib
 from datetime import datetime
 
 DB_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "sentinel.db")
@@ -9,6 +10,13 @@ def get_connection():
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     return conn
+
+def _ensure_columns(cursor, table_name: str, column_defs: dict):
+    cursor.execute(f"PRAGMA table_info({table_name})")
+    existing = {row["name"] for row in cursor.fetchall()}
+    for col, ddl in column_defs.items():
+        if col not in existing:
+            cursor.execute(f"ALTER TABLE {table_name} ADD COLUMN {col} {ddl}")
 
 def init_db():
     conn = get_connection()
@@ -27,6 +35,7 @@ def init_db():
         med TEXT,
         cloth TEXT,
         v_max_kmh REAL DEFAULT 5.0,
+        mobility_profile TEXT DEFAULT 'STANDARD',
         status TEXT DEFAULT 'ACTIVE',
         img TEXT,
         cctns_fir TEXT DEFAULT 'PENDING_REGISTRATION',
@@ -36,12 +45,14 @@ def init_db():
     )
     """)
 
-    # Tips Table
+    # Tips Table (Extended for FP Triage, Confusion Matrix, and Indoor Hierarchy)
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS tips (
         id TEXT PRIMARY KEY,
         case_id TEXT NOT NULL,
         source TEXT,
+        reporter_type TEXT DEFAULT 'citizen',
+        reporter_fingerprint TEXT,
         signal_type TEXT,
         sighting_time TEXT,
         lat REAL NOT NULL,
@@ -50,38 +61,149 @@ def init_db():
         base_score INTEGER DEFAULT 50,
         final_score INTEGER DEFAULT 0,
         tier TEXT DEFAULT 'REVIEW',
+        triage_status TEXT DEFAULT 'NEEDS_CROSS_CHECK',
+        initial_predicted_actionable INTEGER DEFAULT 0,
+        ground_truth TEXT DEFAULT 'UNKNOWN',
+        fp_risk_score REAL DEFAULT 0.0,
+        credibility_score REAL DEFAULT 50.0,
+        time_decay_weight REAL DEFAULT 1.0,
+        fp_signals_json TEXT DEFAULT '{}',
+        cross_check_json TEXT DEFAULT '{}',
+        building_name TEXT,
+        wing_block TEXT,
+        floor_number INTEGER,
+        unit_room TEXT,
+        nearby_landmarks TEXT,
+        exits_noted TEXT,
+        indoor_precision TEXT DEFAULT 'OUTDOOR_LANDMARK',
         reason TEXT,
         cluster_id INTEGER DEFAULT -1,
         distance_km REAL DEFAULT 0.0,
         original_text TEXT,
         lang_detected TEXT DEFAULT 'en',
         sha256_hash TEXT,
+        resolved_at TEXT,
+        resolved_by TEXT,
         created_at TEXT,
         FOREIGN KEY (case_id) REFERENCES cases(id)
+    )
+    """)
+
+    # Immutable Triage Status Audit Trail
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS tip_status_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        tip_id TEXT NOT NULL,
+        case_id TEXT NOT NULL,
+        from_status TEXT,
+        to_status TEXT NOT NULL,
+        actor_type TEXT NOT NULL,
+        actor_id TEXT,
+        reason_code TEXT NOT NULL,
+        details_json TEXT DEFAULT '{}',
+        entry_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )
+    """)
+
+    # Triage & Cross-Check Configuration
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS triage_config (
+        id TEXT PRIMARY KEY,
+        actionable_threshold REAL DEFAULT 70.0,
+        quarantine_fp_threshold REAL DEFAULT 60.0,
+        require_distinct_corroboration INTEGER DEFAULT 1,
+        cluster_eps_km REAL DEFAULT 0.6,
+        cluster_time_window_mins REAL DEFAULT 45.0,
+        decay_lambda_per_min REAL DEFAULT 0.015,
+        updated_at TEXT
+    )
+    """)
+
+    # Building Chokepoints Registry
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS building_chokepoints (
+        id TEXT PRIMARY KEY,
+        building_name TEXT NOT NULL,
+        lat REAL,
+        lng REAL,
+        total_floors INTEGER DEFAULT 1,
+        exits_json TEXT DEFAULT '[]',
+        stairwells_json TEXT DEFAULT '[]',
+        elevators_json TEXT DEFAULT '[]',
+        corridor_avg_m REAL DEFAULT 25.0,
+        created_at TEXT
+    )
+    """)
+
+    # Volunteer Assignments Table
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS volunteer_assignments (
+        id TEXT PRIMARY KEY,
+        case_id TEXT NOT NULL,
+        tip_id TEXT NOT NULL,
+        unit_label TEXT NOT NULL,
+        role_type TEXT NOT NULL,
+        priority_rank INTEGER DEFAULT 1,
+        target_building TEXT,
+        target_wing TEXT,
+        target_floor INTEGER,
+        target_unit TEXT,
+        exit_chokepoint TEXT,
+        urgency_state TEXT NOT NULL,
+        window_remaining_sec REAL,
+        instructions TEXT NOT NULL,
+        status TEXT DEFAULT 'DISPATCHED',
+        assigned_at TEXT,
+        completed_at TEXT
     )
     """)
 
     conn.commit()
 
     # Dynamic Column Migration for existing databases
-    cursor.execute("PRAGMA table_info(cases)")
-    case_cols = [row["name"] for row in cursor.fetchall()]
-    if "cctns_fir" not in case_cols:
-        cursor.execute("ALTER TABLE cases ADD COLUMN cctns_fir TEXT DEFAULT 'PENDING_REGISTRATION'")
-    if "police_station" not in case_cols:
-        cursor.execute("ALTER TABLE cases ADD COLUMN police_station TEXT DEFAULT 'Dadar Police Station, Zone-V, Mumbai'")
-    if "bns_section" not in case_cols:
-        cursor.execute("ALTER TABLE cases ADD COLUMN bns_section TEXT DEFAULT 'BNS Section 137(2) [Kidnapping of Minor]'")
+    _ensure_columns(cursor, "cases", {
+        "cctns_fir": "TEXT DEFAULT 'PENDING_REGISTRATION'",
+        "police_station": "TEXT DEFAULT 'Dadar Police Station, Zone-V, Mumbai'",
+        "bns_section": "TEXT DEFAULT 'BNS Section 137(2) [Kidnapping of Minor]'",
+        "mobility_profile": "TEXT DEFAULT 'STANDARD'"
+    })
 
-    cursor.execute("PRAGMA table_info(tips)")
-    tip_cols = [row["name"] for row in cursor.fetchall()]
-    if "original_text" not in tip_cols:
-        cursor.execute("ALTER TABLE tips ADD COLUMN original_text TEXT")
-    if "lang_detected" not in tip_cols:
-        cursor.execute("ALTER TABLE tips ADD COLUMN lang_detected TEXT DEFAULT 'en'")
-    if "sha256_hash" not in tip_cols:
-        cursor.execute("ALTER TABLE tips ADD COLUMN sha256_hash TEXT")
+    _ensure_columns(cursor, "tips", {
+        "original_text": "TEXT",
+        "lang_detected": "TEXT DEFAULT 'en'",
+        "sha256_hash": "TEXT",
+        "reporter_type": "TEXT DEFAULT 'citizen'",
+        "reporter_fingerprint": "TEXT",
+        "triage_status": "TEXT DEFAULT 'NEEDS_CROSS_CHECK'",
+        "initial_predicted_actionable": "INTEGER DEFAULT 0",
+        "ground_truth": "TEXT DEFAULT 'UNKNOWN'",
+        "fp_risk_score": "REAL DEFAULT 0.0",
+        "credibility_score": "REAL DEFAULT 50.0",
+        "time_decay_weight": "REAL DEFAULT 1.0",
+        "fp_signals_json": "TEXT DEFAULT '{}'",
+        "cross_check_json": "TEXT DEFAULT '{}'",
+        "building_name": "TEXT",
+        "wing_block": "TEXT",
+        "floor_number": "INTEGER",
+        "unit_room": "TEXT",
+        "nearby_landmarks": "TEXT",
+        "exits_noted": "TEXT",
+        "indoor_precision": "TEXT DEFAULT 'OUTDOOR_LANDMARK'",
+        "resolved_at": "TEXT",
+        "resolved_by": "TEXT"
+    })
 
+    conn.commit()
+
+    # Ensure default triage config row exists
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    cursor.execute("""
+    INSERT OR IGNORE INTO triage_config (
+        id, actionable_threshold, quarantine_fp_threshold, require_distinct_corroboration,
+        cluster_eps_km, cluster_time_window_mins, decay_lambda_per_min, updated_at
+    ) VALUES ('DEFAULT', 70.0, 60.0, 1, 0.6, 45.0, 0.015, ?)
+    """, (now_str,))
     conn.commit()
 
     # Pre-seed default operational cases if table is empty
@@ -145,32 +267,274 @@ def create_case(case_data: dict):
     conn.close()
     return case_data
 
+def _hydrate_tip_row(row_dict: dict) -> dict:
+    for json_col, target_col in [("fp_signals_json", "fp_signals"), ("cross_check_json", "cross_check_summary")]:
+        raw = row_dict.get(json_col)
+        if isinstance(raw, str) and raw.strip():
+            try:
+                row_dict[target_col] = json.loads(raw)
+            except Exception:
+                row_dict[target_col] = {}
+        else:
+            row_dict[target_col] = {}
+    row_dict["initial_predicted_actionable"] = bool(row_dict.get("initial_predicted_actionable"))
+    return row_dict
+
 def get_tips_by_case(case_id: str):
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute("SELECT * FROM tips WHERE case_id = ? ORDER BY created_at DESC", (case_id,))
-    rows = [dict(row) for row in cursor.fetchall()]
+    rows = [_hydrate_tip_row(dict(row)) for row in cursor.fetchall()]
     conn.close()
     return rows
+
+def get_tip_by_id(tip_id: str):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM tips WHERE id = ?", (tip_id,))
+    row = cursor.fetchone()
+    conn.close()
+    return _hydrate_tip_row(dict(row)) if row else None
 
 def insert_tip(tip_data: dict):
     conn = get_connection()
     cursor = conn.cursor()
+    record = {
+        "id": tip_data["id"],
+        "case_id": tip_data["case_id"],
+        "source": tip_data.get("source"),
+        "reporter_type": tip_data.get("reporter_type", "citizen"),
+        "reporter_fingerprint": tip_data.get("reporter_fingerprint"),
+        "signal_type": tip_data.get("signal_type"),
+        "sighting_time": tip_data.get("sighting_time"),
+        "lat": tip_data["lat"],
+        "lng": tip_data["lng"],
+        "message": tip_data.get("message", ""),
+        "base_score": tip_data.get("base_score", 50),
+        "final_score": tip_data.get("final_score", 0),
+        "tier": tip_data.get("tier", "REVIEW"),
+        "triage_status": tip_data.get("triage_status", "NEEDS_CROSS_CHECK"),
+        "initial_predicted_actionable": 1 if tip_data.get("initial_predicted_actionable") else 0,
+        "ground_truth": tip_data.get("ground_truth", "UNKNOWN"),
+        "fp_risk_score": tip_data.get("fp_risk_score", 0.0),
+        "credibility_score": tip_data.get("credibility_score", 50.0),
+        "time_decay_weight": tip_data.get("time_decay_weight", 1.0),
+        "fp_signals_json": json.dumps(tip_data.get("fp_signals", {})),
+        "cross_check_json": json.dumps(tip_data.get("cross_check_summary", {})),
+        "building_name": tip_data.get("building_name"),
+        "wing_block": tip_data.get("wing_block"),
+        "floor_number": tip_data.get("floor_number"),
+        "unit_room": tip_data.get("unit_room"),
+        "nearby_landmarks": tip_data.get("nearby_landmarks"),
+        "exits_noted": tip_data.get("exits_noted"),
+        "indoor_precision": tip_data.get("indoor_precision", "OUTDOOR_LANDMARK"),
+        "reason": tip_data.get("reason", ""),
+        "cluster_id": tip_data.get("cluster_id", -1),
+        "distance_km": tip_data.get("distance_km", 0.0),
+        "original_text": tip_data.get("original_text"),
+        "lang_detected": tip_data.get("lang_detected", "en"),
+        "sha256_hash": tip_data.get("sha256_hash"),
+        "resolved_at": tip_data.get("resolved_at"),
+        "resolved_by": tip_data.get("resolved_by"),
+        "created_at": tip_data.get("created_at"),
+    }
     cursor.execute("""
-    INSERT INTO tips (id, case_id, source, signal_type, sighting_time, lat, lng, message, base_score, final_score, tier, reason, cluster_id, distance_km, original_text, lang_detected, sha256_hash, created_at)
-    VALUES (:id, :case_id, :source, :signal_type, :sighting_time, :lat, :lng, :message, :base_score, :final_score, :tier, :reason, :cluster_id, :distance_km, :original_text, :lang_detected, :sha256_hash, :created_at)
-    """, tip_data)
+    INSERT INTO tips (
+        id, case_id, source, reporter_type, reporter_fingerprint, signal_type, sighting_time,
+        lat, lng, message, base_score, final_score, tier, triage_status,
+        initial_predicted_actionable, ground_truth, fp_risk_score, credibility_score,
+        time_decay_weight, fp_signals_json, cross_check_json,
+        building_name, wing_block, floor_number, unit_room, nearby_landmarks, exits_noted, indoor_precision,
+        reason, cluster_id, distance_km, original_text, lang_detected, sha256_hash,
+        resolved_at, resolved_by, created_at
+    )
+    VALUES (
+        :id, :case_id, :source, :reporter_type, :reporter_fingerprint, :signal_type, :sighting_time,
+        :lat, :lng, :message, :base_score, :final_score, :tier, :triage_status,
+        :initial_predicted_actionable, :ground_truth, :fp_risk_score, :credibility_score,
+        :time_decay_weight, :fp_signals_json, :cross_check_json,
+        :building_name, :wing_block, :floor_number, :unit_room, :nearby_landmarks, :exits_noted, :indoor_precision,
+        :reason, :cluster_id, :distance_km, :original_text, :lang_detected, :sha256_hash,
+        :resolved_at, :resolved_by, :created_at
+    )
+    """, record)
     conn.commit()
     conn.close()
     return tip_data
 
-def update_tip_clustering(tip_id: str, cluster_id: int, final_score: int, tier: str):
+def update_tip_clustering(
+    tip_id: str,
+    cluster_id: int,
+    final_score: int,
+    tier: str,
+    triage_status: str = None,
+    credibility_score: float = None,
+    fp_risk_score: float = None,
+    cross_check_summary: dict = None,
+    reason: str = None
+):
+    conn = get_connection()
+    cursor = conn.cursor()
+    if triage_status is None:
+        cursor.execute("""
+        UPDATE tips SET cluster_id = ?, final_score = ?, tier = ? WHERE id = ?
+        """, (cluster_id, final_score, tier, tip_id))
+    else:
+        cursor.execute("""
+        UPDATE tips
+        SET cluster_id = ?, final_score = ?, tier = ?, triage_status = ?,
+            credibility_score = COALESCE(?, credibility_score),
+            fp_risk_score = COALESCE(?, fp_risk_score),
+            cross_check_json = COALESCE(?, cross_check_json),
+            reason = COALESCE(?, reason)
+        WHERE id = ?
+        """, (
+            cluster_id, final_score, tier, triage_status,
+            credibility_score, fp_risk_score,
+            json.dumps(cross_check_summary) if cross_check_summary is not None else None,
+            reason, tip_id
+        ))
+    conn.commit()
+    conn.close()
+
+def log_tip_status_change(
+    tip_id: str,
+    case_id: str,
+    from_status: str,
+    to_status: str,
+    actor_type: str,
+    actor_id: str,
+    reason_code: str,
+    details: dict = None
+):
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    details_str = json.dumps(details or {}, sort_keys=True)
+    seed = f"{tip_id}|{case_id}|{from_status}|{to_status}|{actor_type}|{actor_id}|{reason_code}|{details_str}|{now_str}"
+    entry_hash = hashlib.sha256(seed.encode("utf-8")).hexdigest()
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute("""
-    UPDATE tips 
-    SET cluster_id = ?, final_score = ?, tier = ?
+    INSERT INTO tip_status_history (
+        tip_id, case_id, from_status, to_status, actor_type, actor_id, reason_code, details_json, entry_hash, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, (tip_id, case_id, from_status, to_status, actor_type, actor_id, reason_code, details_str, entry_hash, now_str))
+    conn.commit()
+    conn.close()
+    return entry_hash
+
+def get_tip_history(case_id: str, tip_id: str = None):
+    conn = get_connection()
+    cursor = conn.cursor()
+    if tip_id:
+        cursor.execute("SELECT * FROM tip_status_history WHERE case_id = ? AND tip_id = ? ORDER BY id DESC", (case_id, tip_id))
+    else:
+        cursor.execute("SELECT * FROM tip_status_history WHERE case_id = ? ORDER BY id DESC LIMIT 100", (case_id,))
+    rows = []
+    for row in cursor.fetchall():
+        d = dict(row)
+        try:
+            d["details"] = json.loads(d.get("details_json") or "{}")
+        except Exception:
+            d["details"] = {}
+        rows.append(d)
+    conn.close()
+    return rows
+
+def update_tip_verification(tip_id: str, triage_status: str, tier: str, ground_truth: str, resolved_by: str, reason: str):
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("""
+    UPDATE tips
+    SET triage_status = ?, tier = ?, ground_truth = ?, resolved_at = ?, resolved_by = ?, reason = ?
     WHERE id = ?
-    """, (cluster_id, final_score, tier, tip_id))
+    """, (triage_status, tier, ground_truth, now_str, resolved_by, reason, tip_id))
+    conn.commit()
+    conn.close()
+
+def get_triage_config():
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM triage_config WHERE id = 'DEFAULT'")
+    row = cursor.fetchone()
+    conn.close()
+    if not row:
+        return {
+            "actionable_threshold": 70.0,
+            "quarantine_fp_threshold": 60.0,
+            "require_distinct_corroboration": True,
+            "cluster_eps_km": 0.6,
+            "cluster_time_window_mins": 45.0,
+            "decay_lambda_per_min": 0.015
+        }
+    d = dict(row)
+    d["require_distinct_corroboration"] = bool(d.get("require_distinct_corroboration"))
+    return d
+
+def update_triage_config(cfg: dict):
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("""
+    UPDATE triage_config
+    SET actionable_threshold = ?,
+        quarantine_fp_threshold = ?,
+        require_distinct_corroboration = ?,
+        cluster_eps_km = ?,
+        cluster_time_window_mins = ?,
+        decay_lambda_per_min = ?,
+        updated_at = ?
+    WHERE id = 'DEFAULT'
+    """, (
+        float(cfg.get("actionable_threshold", 70.0)),
+        float(cfg.get("quarantine_fp_threshold", 60.0)),
+        1 if cfg.get("require_distinct_corroboration", True) else 0,
+        float(cfg.get("cluster_eps_km", 0.6)),
+        float(cfg.get("cluster_time_window_mins", 45.0)),
+        float(cfg.get("decay_lambda_per_min", 0.015)),
+        now_str
+    ))
+    conn.commit()
+    conn.close()
+    return get_triage_config()
+
+def replace_volunteer_assignments(tip_id: str, case_id: str, assignments: list):
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM volunteer_assignments WHERE tip_id = ?", (tip_id,))
+    for idx, a in enumerate(assignments):
+        aid = a.get("id") or f"ASN-{tip_id}-{idx+1}"
+        cursor.execute("""
+        INSERT INTO volunteer_assignments (
+            id, case_id, tip_id, unit_label, role_type, priority_rank,
+            target_building, target_wing, target_floor, target_unit,
+            exit_chokepoint, urgency_state, window_remaining_sec, instructions, status, assigned_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            aid, case_id, tip_id, a["unit_label"], a["role_type"], a.get("priority_rank", idx + 1),
+            a.get("target_building"), a.get("target_wing"), a.get("target_floor"), a.get("target_unit"),
+            a.get("exit_chokepoint"), a.get("urgency_state", "LOCK_TARGET_NOW"),
+            a.get("window_remaining_sec"), a["instructions"], a.get("status", "DISPATCHED"), now_str
+        ))
+    conn.commit()
+    conn.close()
+
+def get_volunteer_assignments(case_id: str):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM volunteer_assignments WHERE case_id = ? ORDER BY assigned_at DESC, priority_rank ASC", (case_id,))
+    rows = [dict(row) for row in cursor.fetchall()]
+    conn.close()
+    return rows
+
+def update_assignment_status(assignment_id: str, status: str):
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    conn = get_connection()
+    cursor = conn.cursor()
+    completed_at = now_str if status in ("CLEARED", "CONFIRMED_SIGHTING") else None
+    cursor.execute("""
+    UPDATE volunteer_assignments SET status = ?, completed_at = COALESCE(?, completed_at) WHERE id = ?
+    """, (status, completed_at, assignment_id))
     conn.commit()
     conn.close()
