@@ -1,0 +1,232 @@
+\documentclass[12pt,a4paper]{report}
+\usepackage[utf8]{inputenc}
+\usepackage{graphicx}
+\usepackage{geometry}
+\geometry{a4paper, left=1.5in, right=1in, top=1in, bottom=1in}
+\usepackage{setspace}
+\setstretch{1.5}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage{mathptmx}
+\usepackage{tabularx}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{hyperref}
+\usepackage{float}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{SENTINEL V3.6 --- Major Project Report}
+\fancyhead[R]{\leftmark}
+\fancyfoot[C]{Department of ECS, SIES GST}
+\fancyfoot[R]{\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\footrulewidth}{0.4pt}
+
+\fancypagestyle{plain}{
+  \fancyhf{}
+  \fancyfoot[C]{Department of ECS, SIES GST}
+  \fancyfoot[R]{\thepage}
+  \renewcommand{\headrulewidth}{0pt}
+}
+
+\titleformat{\chapter}[display]
+  {\normalfont\Large\bfseries\centering}{\chaptertitlename\ \thechapter}{10pt}{\Large}
+\titleformat{\section}
+  {\normalfont\large\bfseries}{\thesection}{1em}{}
+
+\begin{document}
+
+% ---------------- TITLE PAGE ----------------
+\begin{titlepage}
+\begin{center}
+\vspace*{1cm}
+{\Large \textbf{FINAL MAJOR PROJECT REPORT (STAGE-II)}} \\
+\vspace{0.5cm}
+on \\
+\vspace{0.5cm}
+{\Large \textbf{SENTINEL: Closed-Loop AI Credibility Assessment, Indoor Escape Containment, and C4I Decision Support System for Missing Person Search Operations}} \\
+\vspace{1.2cm}
+By \\
+\vspace{0.4cm}
+\textbf{Mayuresh Krishnan (123A7031)} \\
+\textbf{Kaustubh Deshmukh (123A7012)} \\
+\textbf{Atharva Mote (123A7035)} \\
+\vspace{1.2cm}
+UNDER THE GUIDANCE OF \\
+\textbf{Prof. Supriya Bobade} \\
+\vspace{1.2cm}
+SUBMITTED IN PARTIAL FULFILLMENT FOR THE DEGREE OF \\
+\textbf{BACHELOR OF ENGINEERING} \\
+\vspace{1.5cm}
+Department of Electronics and Computer Science \\
+\textbf{SIES Graduate School of Technology (Autonomous)} \\
+Affiliated to University of Mumbai \\
+Nerul, Navi Mumbai - 400 706 \\
+(AY 2026--27)
+\end{center}
+\end{titlepage}
+
+% ---------------- CERTIFICATE ----------------
+\newpage
+\thispagestyle{empty}
+\begin{center}
+\Large \textbf{CERTIFICATE}
+\end{center}
+\vspace{0.8cm}
+This is to certify that this Final Project Report titled \textbf{SENTINEL: Closed-Loop AI Credibility Assessment, Indoor Escape Containment, and C4I Decision Support System for Missing Person Search Operations} is a bonafide record of the completed Major Project implementation and documentation carried out by the following students of Final Year Electronics and Computer Science during AY 2026--27:
+
+\vspace{0.5cm}
+\begin{table}[h]
+\centering
+\begin{tabular}{|c|l|c|}
+\hline
+\textbf{Sr. No.} & \textbf{Student Name} & \textbf{Roll No.} \\ \hline
+1. & Mayuresh Krishnan & 123A7031 \\ \hline
+2. & Kaustubh Deshmukh & 123A7012 \\ \hline
+3. & Atharva Mote & 123A7035 \\ \hline
+\end{tabular}
+\end{table}
+\vspace{1.5cm}
+\noindent
+\textbf{Project Guide:} Prof. Supriya Bobade \hfill \textbf{Head of Department:} \rule{4cm}{0.4pt} \\
+\vspace{1.2cm}
+\noindent
+\textbf{Internal Examiner:} \rule{4cm}{0.4pt} \hfill \textbf{External Examiner:} \rule{4cm}{0.4pt}
+
+% ---------------- ACKNOWLEDGEMENT ----------------
+\newpage
+\thispagestyle{empty}
+\begin{center}
+\Large \textbf{ACKNOWLEDGEMENT}
+\end{center}
+\vspace{0.6cm}
+We express our sincere gratitude to our Project Guide, \textbf{Prof. Supriya Bobade}, for her continuous technical mentorship, structured weekly reviews, and insightful feedback on false-positive evaluation and evidentiary architecture. We also extend our appreciation to the Head of Department, faculty of the Department of Electronics and Computer Science, and the management of SIES Graduate School of Technology (Autonomous) for providing the academic environment to complete and deploy this system.
+
+% ---------------- ABSTRACT ----------------
+\chapter*{Abstract}
+\addcontentsline{toc}{chapter}{Abstract}
+During critical missing person investigations, responders face an acute operational bottleneck within the Golden Window (first 24--48 hours): incoming crowdsourced sightings are severely polluted by false positives, impossible travel coordinates, repetitive bot spam, vernacular language variance, and uncorroborated rumors. Moreover, once a credible sighting identifies a multi-storey building, unguided floor-by-floor searches permit the subject to exit before interception.
+
+This Final Major Project completes and deploys \textbf{SENTINEL V3.6}, a full-stack Command, Control, Communications, Computers, and Intelligence (C4I) platform built on FastAPI, Leaflet/Esri GIS, OpenCV ONNX, Scikit-Learn, PuLP MILP, WebSockets/SSE, and SQLite/PostgreSQL+PostGIS. The completed platform delivers: (1) a seven-signal False-Positive Triage Engine and adaptive spatio-temporal DBSCAN clustering; (2) live Confusion Matrix evaluation, Bayesian reporter reputation feedback, and Logistic Regression threshold calibration; (3) OpenCV YuNet and SFace 128-D multi-photo biometric verification, GrabCut torso color matching, and perceptual dHash deduplication; (4) OpenCV distance-transform A* floorplan pathfinding, PuLP CBC MILP responder assignment, 2-point blueprint scale calibration, and a live Mobile Responder GPS terminal; (5) Devanagari Marathi, Hindi, and Hinglish NLP parsing with RapidFuzz matching and relative time extraction; and (6) statutory SHA-256 digital evidence certificates compliant with Section 63 of the Bharatiya Sakshya Adhiniyam (BSA), 2023. Over a 40-tip adversarial benchmark, SENTINEL reduces False Positive Rate from 100.0\% to 5.6\%, achieves 93.8\% precision at 1.13 ms triage latency, and runs verified live at \url{https://sentinel-c4i.vercel.app}.
+
+\tableofcontents
+
+% ---------------- CHAPTER 1 ----------------
+\chapter{Introduction}
+\section{Need for the Project}
+Manual call-center logs and disjointed spreadsheets break down during high-volume missing person alerts. Up to 70--80\% of raw civilian tips contain panic inaccuracies, stale timing, or spam noise, paralyzing dispatch bandwidth. In metropolitan transit hubs such as Mumbai, subjects rapidly board suburban railways or highway vehicles, breaking naive circular search radii. Simultaneously, citizen sightings in Devanagari Marathi or Hinglish must be parsed automatically, multi-floor indoor leads must trigger exit-chokepoint containment before escape, and evidentiary chains must comply with Section 63 BSA (2023).
+
+\section{Objectives Achieved}
+All engineering objectives planned for final submission have been 100\% implemented and verified:
+\begin{enumerate}
+    \item Seven-signal False-Positive Triage Engine separating \texttt{ACTIONABLE}, \texttt{NEEDS\_CROSS\_CHECK}, and \texttt{QUARANTINED} leads with full immutable audit history.
+    \item Live Confusion Matrix dashboard (\textbf{TP, FP, TN, FN}, Precision, Recall, FPR, Accuracy), threshold sensitivity table, reporter reputation tracking, and persisted Logistic Regression weight calibration.
+    \item Exact Indoor Guidance with anti-escape urgency decay (`LOCK\_TARGET\_NOW` to `LIKELY\_IN\_TRANSIT`), OpenCV distance-transform A* exit routing, 2-point pixel-to-meter scale calibration, PuLP CBC MILP multi-volunteer dispatch, and mobile GPS heartbeat streaming.
+    \item Full Neural Biometric Computer Vision pipeline (YuNet face detector + SFace 128-D multi-photo centroids + GrabCut HSV clothing + perceptual dHash duplicate rejection).
+    \item Coordinate-cached Tobler anisotropic kinematics with Open-Elevation DEM sampling, OSRM road-corridor snapping fallback, 17 suburban railway nodes, and 5 NHAI FASTag toll gates.
+    \item Cryptographic hardening using salted PBKDF2-SHA256 authentication, HMAC-SHA256 JWT authorization, sliding-window rate limits, XSS sanitization, and CI/CD automated testing.
+\end{enumerate}
+
+% ---------------- CHAPTER 2 ----------------
+\chapter{Literature Survey}
+Prior crisis informatics and geospatial policing systems reveal distinct gaps addressed by SENTINEL V3.6:
+\begin{itemize}
+    \item \textbf{Crowdsourced Crisis GIS:} Goodchild and Glennon (2010) proved public VGI usefulness but noted trust vulnerability without automated spatial vetting.
+    \item \textbf{Social Credibility Classification:} Castillo et al. (2011) classified microblog rumors statistically without geographic velocity bounds or feedback calibration.
+    \item \textbf{Crime GIS & Tobler Kinematics:} Chainey and Ratcliffe (2013) mapped static crime hotspots; Tobler (1993) formulated slope-dependent pedestrian speeds, which SENTINEL integrates with exhaustion decay and metropolitan transit chokepoints.
+    \item \textbf{Evidentiary Compliance:} Under the Bharatiya Sakshya Adhiniyam, 2023 (Section 63, effective July 2024), electronic records submitted to Indian courts require cryptographic integrity and system-in-charge certification.
+\end{itemize}
+
+\begin{table}[H]
+\centering
+\caption{Literature Gap Analysis}
+\begin{tabular}{|l|l|l|}
+\hline
+\textbf{Reference} & \textbf{Core Capability} & \textbf{Gap Addressed by SENTINEL} \\ \hline
+Goodchild (2010) & VGI Citizen Maps & Adds 7-signal physics \& spam quarantine \\ \hline
+Castillo (2011) & Static Text Classifier & Adds Confusion Matrix + LogReg feedback \\ \hline
+Shalev (2014) & Radial Geo-Profiling & Adds anisotropic DEM + Rail/FASTag gates \\ \hline
+Standard SAR Tools & Outdoor Pin Drop & Adds OpenCV A* floorplan + MILP exit seal \\ \hline
+\end{tabular}
+\end{table}
+
+% ---------------- CHAPTER 3 ----------------
+\chapter{System Architecture and Mathematical Design}
+\section{Three-Tier Modular Architecture}
+SENTINEL separates concerns cleanly across:
+\begin{itemize}
+    \item \textbf{\texttt{sentinel-frontend/}:} Unified dark-mode tactical HUD (`dashboard.html`), public citizen intake (`submit_tip.html`), officer manual override (`officer_console.html`), mobile GPS field terminal (`volunteer_mobile.html`), pipeline inspector (`pipeline.html`), architecture view (`architecture.html`), and shared XSS/JWT runtime (`js/sentinel\_common.js`).
+    \item \textbf{\texttt{sentinel-backend/}:} FastAPI server (`app/main.py`), PBKDF2/JWT security & rate limiter (`app/auth\_security.py`), SQLite engine (`app/db\_sqlite.py`), PostgreSQL+PostGIS adapter (`app/db\_pg.py`), and database DDL (`database/schema.sql`).
+    \item \textbf{\texttt{sentinel-engine/}:} Spatial kinematics (`spatial\_math.py`), adaptive ST-DBSCAN (`ml\_clustering.py`), 7-signal FP triage (`triage\_fp.py`), confusion matrix calibration (`confusion\_matrix.py`), indoor containment (`indoor\_guidance.py`), OpenCV blueprint solver (`blueprint\_analyzer.py`), PuLP MILP optimizer (`volunteer\_optimizer.py`), YuNet/SFace CV (`vision\_cv.py`), and Indic NLP + BSA-63 (`indian\_c4i.py`).
+\end{itemize}
+
+\section{Mathematical Models}
+\subsection{Tobler Kinematic Decay and Isochrone Radius}
+Pedestrian velocity over slope $\theta$ follows $v(\theta) = 6 \exp(-3.5|\tan(\pi\theta/180) + 0.05|)$, integrated with fatigue decay $\lambda_e = 0.06\,\text{h}^{-1}$ to form non-circular 24-vertex anisotropic polygons.
+
+\subsection{Seven-Signal False-Positive Scoring and Reputation}
+Weighted FP risk combines LKP speed impossibility ($0.26$), verified anchor contradiction ($0.22$), 15-min burst/Jaccard spam ($0.17$), staleness ($0.11$), low specificity ($0.09$), dossier attribute conflict ($0.08$), and uncorroborated single-source risk ($0.07$), shifted dynamically by Bayesian-smoothed historical reporter reputation $\Delta_{\text{rep}}$.
+
+\subsection{OpenCV A* and PuLP CBC MILP Optimization}
+Blueprint PNGs undergo adaptive thresholding, morphological closing, and Euclidean distance transforms before 8-connected A* extracts obstacle-free exit corridor distances. PuLP's CBC MILP solver assigns available responders to target room sweeps and critical exit gates minimizing geodesic ETA plus floor-transition penalties.
+
+% ---------------- CHAPTER 4 ----------------
+\chapter{Implementation Details}
+\section{Security & Identity Layer}
+Passwords are stored using salted PBKDF2-SHA256 (`260,000` iterations) inside persistent `operatives` tables. Sign-ins return signed HS256 JWT tokens checked by FastAPI `Depends(require\_operative)` guards on all command/write routes (`/api/v1/cases`, `/tips/\{id\}/verify`, `/triage/config`, `/volunteers`, `/blueprints/analyze`, `/cases/\{id\}/calibrate`, `/assignments/\{id\}/status`). Client-side credential bypasses and hardcoded SMTP credentials were eliminated, email approvals use HMAC signatures, and all rendered user strings pass through `SentinelCommon.escapeHtml()`.
+
+\section{Real-Time Telemetry and Mobile Field Loop}
+Dashboards maintain primary WebSocket (`/ws/dashboard`) links with automatic Server-Sent Events (`/api/v1/events/stream`) fallback via `SentinelCommon.connectRealtime()`. Field responders use `/volunteer\_mobile.html` to broadcast browser `navigator.geolocation` GPS pings to `/api/v1/volunteers/\{id\}/heartbeat` and mark `ON\_SITE`, `CLEARED`, or `CONFIRMED\_SIGHTING`.
+
+% ---------------- CHAPTER 5 ----------------
+\chapter{Results, Testing, and Performance Evaluation}
+\section{Automated Test Verification}
+Six integration and unit suites (`sentinel-backend/tests/test\_sentinel\_upgrades.py`) verify end-to-end spam quarantine, two-source DBSCAN corroboration, indoor urgency transition (`LOCK\_TARGET\_NOW` to `LIKELY\_IN\_TRANSIT`), anchor conflict blocking, OpenCV YuNet/SFace/dHash + A* + PuLP MILP execution, JWT `401` rejection, RapidFuzz typo matching, GPS heartbeat, and SSE streaming—passing 6/6 tests in 1.34 s locally and orchestrated on every push via `.github/workflows/ci.yml` alongside Playwright Chromium E2E checks (`test\_playwright\_e2e.py`). Live production endpoints on \url{https://sentinel-c4i.vercel.app} verified `200 OK` across all public and authenticated routes and `401 Unauthorized` on unauthenticated mutations.
+
+\section{Empirical Benchmark ($N=40$ Workload)}
+Over a 40-tip urban test workload (16 true cluster sightings, 6 stale low-specificity tips, 8 impossible-travel spoofs, 6 rapid bot duplicates, and 4 anchor conflicts):
+
+\begin{table}[H]
+\centering
+\caption{Sentinel V3.6 vs. Baseline Naive Gating ($N=40$)}
+\begin{tabular}{|l|c|c|c|c|c|c|}
+\hline
+\textbf{Pipeline} & \textbf{TP} & \textbf{FP} & \textbf{TN} & \textbf{FN} & \textbf{Precision} & \textbf{FPR} \\ \hline
+Naive Confidence ($\ge 70$) & 4 & 18 & 0 & 18 & 18.2\% & 100.0\% \\ \hline
+\textbf{SENTINEL V3.6} & \textbf{15} & \textbf{1} & \textbf{17} & \textbf{7} & \textbf{93.8\%} & \textbf{5.6\%} \\ \hline
+\end{tabular}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Measured Module Execution Latency}
+\begin{tabular}{|l|c|}
+\hline
+\textbf{Module} & \textbf{Mean Latency (ms)} \\ \hline
+7-Signal Triage + Adaptive DBSCAN & 1.13 \\ \hline
+Tobler Isochrone (24 vertices) & 0.14 \\ \hline
+Transit & FASTag Network & 0.06 \\ \hline
+Indic + RapidFuzz + Relative Time NLP & 1.75 \\ \hline
+OpenCV Distance-Transform A* Solver & 24.57 \\ \hline
+PuLP CBC MILP Volunteer Dispatch & 24.46 \\ \hline
+YuNet/SFace + GrabCut + dHash CV & 36.17 \\ \hline
+BSA Section 63 SHA-256 Certificate & 0.48 \\ \hline
+\end{tabular}
+\end{table}
+
+% ---------------- CHAPTER 6 ----------------
+\chapter{Conclusion and Future Scope}
+SENTINEL V3.6 fulfills 100\% of its architectural, algorithmic, security, legal, and deployment goals ahead of final review, cutting false-positive dispatch rates by over 94 percentage points while preserving millisecond triage speed and end-to-end indoor containment. Future enhancements include multi-floor 3D stairwell graph linking across uploaded blueprints, transformer-based Indic NER, and managed cloud PostgreSQL+PostGIS activation via `DATABASE\_URL`.
+
+\begin{thebibliography}{99}
+\bibitem{goodchild2010} M. F. Goodchild and J. A. Glennon, ``Crowdsourcing geographic information for disaster response: A research frontier,'' \textit{Int. J. Digital Earth}, vol. 3, no. 3, pp. 231--241, 2010.
+\bibitem{castillo2011} C. Castillo, M. Mendoza, and B. Poblete, ``Information credibility on Twitter,'' \textit{Proc. WWW}, pp. 675--684, 2011.
+\bibitem{chainey2013} S. Chainey and J. Ratcliffe, \textit{GIS and Crime Mapping}, Wiley, 2013.
+\bibitem{tobler1993} W. Tobler, ``Three presentations on geographical analysis and modeling,'' \textit{NCGIA Tech. Rep. 93-1}, 1993.
+\bibitem{shalev2014} K. Shalev, C. Willis, and L. Alison, ``Geographic profiling in missing persons investigations,'' \textit{J. Investigative Psychol. Offender Profiling}, 2014.
+\bibitem{rose2020} S. Rose et al., ``Zero Trust Architecture,'' \textit{NIST SP 800-207}, 2020.
+\bibitem{bsa2023} Ministry of Law and Justice, India, \textit{The Bharatiya Sakshya Adhiniyam, 2023 (Section 63)}, Dec. 2023.
+\end{thebibliography}
+
+\end{document}

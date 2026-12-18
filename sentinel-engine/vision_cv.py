@@ -46,24 +46,27 @@ def hamming_distance_hex(h1: str, h2: str) -> int:
 
 
 def _detect_hog_person_torso(img_bgr: np.ndarray) -> Optional[np.ndarray]:
-    """Use OpenCV HOG pedestrian detector to isolate torso box when frontal face isn't visible."""
+    """Use OpenCV HOG pedestrian detector (when supported by cv2 build) to isolate torso box."""
     h_img, w_img = img_bgr.shape[:2]
-    if h_img < 96 or w_img < 64:
+    if h_img < 96 or w_img < 64 or not hasattr(cv2, "HOGDescriptor"):
         return None
-    hog = cv2.HOGDescriptor()
-    hog.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
-    scale = min(1.0, 480.0 / max(h_img, w_img))
-    proc = cv2.resize(img_bgr, (max(64, int(w_img * scale)), max(128, int(h_img * scale))))
-    rects, weights = hog.detectMultiScale(proc, winStride=(8, 8), padding=(8, 8), scale=1.05)
-    if len(rects) == 0:
+    try:
+        hog = cv2.HOGDescriptor()
+        hog.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
+        scale = min(1.0, 480.0 / max(h_img, w_img))
+        proc = cv2.resize(img_bgr, (max(64, int(w_img * scale)), max(128, int(h_img * scale))))
+        rects, weights = hog.detectMultiScale(proc, winStride=(8, 8), padding=(8, 8), scale=1.05)
+        if len(rects) == 0:
+            return None
+        best_idx = int(np.argmax(weights))
+        x, y, w, h = [int(v / scale) for v in rects[best_idx]]
+        y1 = min(h_img - 1, max(0, y + int(h * 0.20)))
+        y2 = min(h_img, max(y1 + 8, y + int(h * 0.62)))
+        x1 = min(w_img - 1, max(0, x + int(w * 0.20)))
+        x2 = min(w_img, max(x1 + 8, x + int(w * 0.80)))
+        return img_bgr[y1:y2, x1:x2]
+    except Exception:
         return None
-    best_idx = int(np.argmax(weights))
-    x, y, w, h = [int(v / scale) for v in rects[best_idx]]
-    y1 = min(h_img - 1, max(0, y + int(h * 0.20)))
-    y2 = min(h_img, max(y1 + 8, y + int(h * 0.62)))
-    x1 = min(w_img - 1, max(0, x + int(w * 0.20)))
-    x2 = min(w_img, max(x1 + 8, x + int(w * 0.80)))
-    return img_bgr[y1:y2, x1:x2]
 
 
 def _grabcut_foreground_mask(crop_bgr: np.ndarray) -> np.ndarray:

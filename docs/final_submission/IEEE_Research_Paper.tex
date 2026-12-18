@@ -1,0 +1,177 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithmic}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{url}
+
+\begin{document}
+
+\title{SENTINEL: A Closed-Loop False-Positive Resilient C4I Framework with Spatio-Temporal Triage, Indoor A* Guidance, and Evidentiary Forensics for Missing Person Response}
+
+\author{
+\IEEEauthorblockN{Mayuresh Krishnan\IEEEauthorrefmark{1}, Kaustubh Deshmukh\IEEEauthorrefmark{2}, Atharva Mote\IEEEauthorrefmark{3}, Prof. Supriya Bobade\IEEEauthorrefmark{4}}
+\IEEEauthorblockA{\textit{Department of Electronics and Computer Science}\\
+\textit{SIES Graduate School of Technology (Autonomous), University of Mumbai}\\
+Nerul, Navi Mumbai 400706, India\\
+\{\IEEEauthorrefmark{1}mayuresh.krishnan, \IEEEauthorrefmark{2}kaustubh.deshmukh, \IEEEauthorrefmark{3}atharva.mote, \IEEEauthorrefmark{4}supriya.bobade\}@siesgst.ac.in}
+}
+
+\maketitle
+
+\begin{abstract}
+Emergency missing person search operations depend heavily on crowdsourced civilian tips during the critical Golden Window, yet police control rooms are routinely degraded by false-positive noise, uncorroborated rumors, impossible geographic claims, repetitive spam bursts, and vernacular language barriers. Once a high-probability sighting occurs inside a multi-storey complex, unguided floor-by-floor sweeps further allow the subject to escape before containment. We present \textbf{SENTINEL}, a full-stack Command, Control, Communications, Computers, and Intelligence (C4I) platform integrating: (1) a seven-signal False-Positive Triage Engine coupled with adaptive spatio-temporal DBSCAN clustering and Tobler anisotropic kinematic gating; (2) a live Confusion Matrix tracker with Bayesian reporter reputation feedback and Logistic Regression threshold calibration; (3) an OpenCV distance-transform A* blueprint pathfinder paired with a PuLP CBC Mixed-Integer Linear Programming (MILP) volunteer-task optimizer and live mobile GPS responder telemetry; (4) YuNet and SFace 128-D neural biometrics alongside perceptual dHash deduplication and GrabCut torso clothing matching; and (5) vernacular Devanagari Marathi, Hindi, and Romanized Hinglish NLP with Section 63 Bharatiya Sakshya Adhiniyam (BSA), 2023 SHA-256 evidentiary certificates. Empirical evaluation over a 40-tip adversarial benchmark demonstrates a reduction in False Positive Rate from 100.0\% (naive score gating) to 5.6\% while achieving 93.8\% precision at 1.13 ms mean triage latency, and optimal 24.46 ms MILP responder allocation.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Missing Person Response, False-Positive Triage, Confusion Matrix Calibration, Spatio-Temporal DBSCAN, Tobler Isochrone, Indoor A* Pathfinding, MILP Dispatch, Biometric Verification, Bharatiya Sakshya Adhiniyam Section 63.
+\end{IEEEkeywords}
+
+\section{Introduction}
+In time-critical missing person and disaster search-and-rescue (SAR) operations, the first 24 to 48 hours constitute the Golden Window for recovery. Public hotline channels and web portals rapidly accumulate crowdsourced eyewitness tips; however, raw ingestion without automated adversarial validation overwhelms investigators with contradictory reports, malicious spoofing, stale recollections, and duplicate spam submissions.
+
+Four systemic failures limit existing response tooling, particularly within dense South Asian metropolitan corridors such as the Mumbai Metropolitan Region (MMR):
+\begin{enumerate}
+    \item \textbf{Unfiltered False Positives:} Treating all civilian tips equally wastes field manpower on physically impossible travel claims or single-source burst spam.
+    \item \textbf{Loss of Accountability Without Closed-Loop Calibration:} Static threshold rules fail to learn from resolved field outcomes (True Positives vs. False Alarms) or adjust dynamically across mobility profiles.
+    \item \textbf{Blind Indoor Sweep Delay:} Standard outdoor map pins cease to be actionable at building entrances, causing responders to sweep unrelated floors while a moving subject exits an unguarded stairwell or gate.
+    \item \textbf{Linguistic and Evidentiary Gaps:} Colloquial Marathi, Hindi, and Hinglish tips require rapid structured parsing, while court admissibility under India's \textit{Bharatiya Sakshya Adhiniyam (BSA), 2023} Section 63 requires tamper-evident hash provenance from the moment of ingestion.
+\end{enumerate}
+
+To address these challenges simultaneously, we design, implement, evaluate, and deploy SENTINEL V3.6—an end-to-end C4I decision-support ecosystem uniting physics-constrained AI triage, computer vision, MILP dispatch, and cryptographic evidentiary auditability.
+
+\section{Related Work and Research Gaps}
+Volunteered Geographic Information (VGI) for crisis response was formalized by Goodchild and Glennon \cite{goodchild2010}, demonstrating high spatial value alongside acute trust variance. Castillo et al. \cite{castillo2011} examined automated credibility classification on social streams using propagation features, while Chainey and Ratcliffe \cite{chainey2013} established hotspot GIS techniques for policing without dynamic kinematic velocity gating. Tobler \cite{tobler1993} introduced slope-dependent pedestrian hiking speeds, which later geographic profiling works applied isotropically rather than over urban transit corridors \cite{shalev2014}. On the communications and security front, prior disaster systems explored LPWAN/LoRa hardware overlays \cite{ray2019} and NIST Zero Trust principles \cite{rose2020}, yet rarely fused live citizen web GIS, facial/attire computer vision, indoor A* corridor routing, MILP responder optimization, and statutory Indian Section 63 BSA certification in a single deployable platform. Table~\ref{tab:litgap} summarizes this comparison.
+
+\begin{table}[t]
+\centering
+\caption{Comparison of Existing Systems vs. SENTINEL V3.6}
+\label{tab:litgap}
+\begin{tabular}{@{}llll@{}}
+\toprule
+\textbf{Study / System} & \textbf{Primary Mechanism} & \textbf{FP Triage / CM} & \textbf{Indoor + Legal} \\ \midrule
+Goodchild \cite{goodchild2010} & Crowdsourced VGI Maps & Manual review & None \\
+Castillo \cite{castillo2011} & Social Text Features & Static classifier & None \\
+Chainey \cite{chainey2013} & Retrospective Crime GIS & None & None \\
+Shalev \cite{shalev2014} & Geographic Profiling & Isotropic rings & None \\
+\textbf{SENTINEL V3.6} & \textbf{Physics+DBSCAN+CV} & \textbf{7-Signal + LogReg} & \textbf{A*+MILP+BSA-63} \\ \bottomrule
+\end{tabular}
+\end{table}
+
+\section{System Architecture and Mathematical Formulation}
+
+\subsection{Tiered C4I Platform Architecture}
+SENTINEL adopts a decoupled three-tier design: (i) an asymmetric frontend layer (`sentinel-frontend`) pairing an anonymous public portal, authenticated C4I Command HUD (Leaflet/Esri), and mobile responder GPS terminal over WebSockets and Server-Sent Events (SSE); (ii) a FastAPI asynchronous backend (`sentinel-backend`) protected by salted PBKDF2-SHA256 hashing (260,000 iterations), HMAC-SHA256 JWT authorization, sliding-window rate limiting, and SQLite/PostgreSQL+PostGIS persistence; and (iii) an analytical intelligence engine (`sentinel-engine`).
+
+\subsection{Anisotropic Tobler Kinematics and DEM Caching}
+Human pedestrian speed $v(\theta)$ over local terrain slope angle $\theta$ (degrees) follows Tobler's Hiking Function:
+\begin{equation}
+v(\theta) = 6 \cdot \exp\left(-3.5 \left|\tan\left(\frac{\pi \theta}{180}\right) + 0.05\right|\right)
+\end{equation}
+Accounting for progressive human exhaustion with decay constant $\lambda_e = 0.06\,\text{h}^{-1}$ over elapsed time $\Delta t$, radial reach along azimuth $\phi_i$ is:
+\begin{equation}
+D(\phi_i, \Delta t) = \frac{v(\theta_{\phi_i})}{\lambda_e}\left(1 - e^{-\lambda_e \Delta t}\right)
+\end{equation}
+Elevation slopes $\theta_{\phi_i}$ are queried via Open-Elevation with coordinate-rounded caching and a 60-second circuit breaker fallback. Sightings yielding required speed $v_{\text{req}} = d_{\text{Hav}} / \Delta t$ above $6\,\text{km/h}$ are evaluated against Mumbai Suburban Railway nodes ($35\,\text{km/h}$) and NHAI FASTag toll chokepoints ($80\,\text{km/h}$); speeds exceeding $110\,\text{km/h}$ fail the hard physics gate.
+
+\subsection{Seven-Signal False-Positive Risk and Adaptive DBSCAN}
+Before dispatch escalation, tips are clustered via spatio-temporal DBSCAN using adaptive neighborhood radius $\varepsilon_{\text{adapt}}$ parameterized by subject mobility profile $M_p$ and local report count $n$:
+\begin{equation}
+\varepsilon_{\text{adapt}} = \text{clip}\left(\varepsilon_0 \cdot \alpha(M_p) \cdot \beta(n),\; 0.25,\; 2.5\right)
+\end{equation}
+pairwise combining great-circle Haversine distance and sighting time separation within window $W_t = 45\,\text{min}$. Each tip then receives a normalized False-Positive Risk score $R_{\text{FP}} \in [0, 100]$:
+\begin{equation}
+R_{\text{FP}} = \text{clip}\left(100 \sum_{j=1}^{7} w_j s_j + \Delta_{\text{rep}},\; 0,\; 100\right)
+\end{equation}
+over seven signals $s_1 \dots s_7$: LKP kinematic impossibility ($w_1=0.26$), conflict against a verified anchor sighting ($w_2=0.22$), 15-minute burst/Jaccard duplicate spam ($w_3=0.17$), staleness ($w_4=0.11$), low spatial specificity ($w_5=0.09$), dossier attribute conflict ($w_6=0.08$), and lack of independent multi-reporter corroboration ($w_7=0.07$), plus Bayesian-smoothed historical reporter reputation offset $\Delta_{\text{rep}}$. Credibility $C \in [0, 100]$ combines exponential temporal decay $e^{-\lambda_d \tau}$, feasibility, multi-source cluster corroboration, indoor specificity, and neural CV evidence, routing tips into immutable triage states: \texttt{ACTIONABLE}, \texttt{NEEDS\_CROSS\_CHECK}, or \texttt{QUARANTINED}.
+
+\subsection{Closed-Loop Confusion Matrix and LogReg Calibration}
+Resolved field outcomes map initial dispatch predictions ($\hat{y} \in \{0,1\}$) against ground truth ($y \in \{T,F\}$) into TP, FP, FN, and TN counts, computing Precision, Recall, FPR, Accuracy, and interactive FP-vs-FN threshold sensitivity curves. Once sufficient labeled tips exist, a standardized L2-regularized Logistic Regression model learns empirical feature weights and calibrated thresholds stored persistently in \texttt{triage\_config}.
+
+\subsection{Computer Vision and Vernacular NLP}
+Uploaded tip imagery passes through: (1) 64-bit perceptual difference hashing (`dHash`) to reject recycled images ($\text{Hamming} \le 6$); (2) OpenCV YuNet ONNX face detection and SFace 128-D L2-normalized embedding cosine similarity against enrolled multi-photo reference centroids; and (3) face-anchored or GrabCut foreground-segmented HSV torso clothing verification. Parallelly, `indian\_c4i.py` extracts Devanagari Marathi/Hindi/Hinglish landmarks, colors, indoor cues (`wing`, `floor`, `unit`), relative timestamps (e.g., ``10 mins ago''), and RapidFuzz typo-tolerant matches.
+
+\subsection{Indoor Blueprint A* and PuLP MILP Dispatch}
+Uploaded or parametric floorplans are segmented via OpenCV adaptive thresholding, morphological closing, and distance-transform wall buffering. An 8-connected A* search computes navigable metric distances from the reported room to each exit chokepoint. Given $U$ available responders and $T$ prioritized indoor sweep/containment tasks with travel-time plus floor-transition cost $c_{u,t}$, PuLP solves the bipartite Minimum-Cost Assignment MILP using COIN-OR CBC:
+\begin{equation}
+\min \sum_{u \in U}\sum_{t \in T} c_{u,t} x_{u,t} \quad \text{s.t.} \sum_{u} x_{u,t} = 1, \sum_{t} x_{u,t} \le 1,\; x_{u,t} \in \{0,1\}
+\end{equation}
+Escape urgency transitions automatically from \texttt{LOCK\_TARGET\_NOW} to \texttt{LIKELY\_IN\_TRANSIT} when elapsed corridor travel time threatens breach of the exit perimeter. Each tip is finalized into a sequential SHA-256 chain generating court-ready Section 63(4) BSA compliance certificates.
+
+\section{Implementation and Security Hardening}
+The backend exposes REST endpoints plus WebSocket (`/ws/dashboard`) and SSE (`/api/v1/events/stream`) telemetry channels, deployed via Docker onto Vercel (`https://sentinel-c4i.vercel.app`). Security hardening enforces salted PBKDF2-SHA256 credential storage, HMAC-SHA256 Bearer JWT protection across command and verification routes, sliding-window rate limits, HMAC-signed email clearance links, HTML entity escaping in frontend DOM rendering, and CI automation executing unit, integration, and headless Chromium Playwright E2E suites.
+
+\section{Experimental Results and Evaluation}
+We evaluated SENTINEL V3.6 quantitatively over a reproducible 40-tip adversarial benchmark modeling an urban Dadar search case: 16 corroborated true indoor sightings across four clusters, 6 isolated stale low-specificity true sightings, 8 impossible-travel spoofs ($>120\,\text{km/h}$), 6 rapid-burst bot duplicates, and 4 anchor-contradicting hoaxes.
+
+\subsection{Triage Confusion Matrix vs. Baseline}
+Table~\ref{tab:benchmark} contrasts a standard confidence-score gate ($\text{base\_score} \ge 70$) against SENTINEL's closed-loop 7-signal + DBSCAN engine. Because spoofed and bot submissions often spoof high reporter scores, the naive baseline suffers a 100.0\% False Positive Rate (18 false dispatches) and 18.2\% precision. SENTINEL suppresses false alarms to a single isolated case (**FPR = 5.6\%**, **94.4\% reduction**) while elevating dispatch precision to **93.8\%** and overall accuracy from **10.0\% to 80.0\%**.
+
+\begin{table}[t]
+\centering
+\caption{Confusion Matrix Benchmark Comparison ($N=40$ Mixed Adversarial Tips)}
+\label{tab:benchmark}
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+\textbf{Method} & \textbf{TP} & \textbf{FP} & \textbf{TN} & \textbf{FN} & \textbf{Prec} & \textbf{FPR} & \textbf{Acc} \\ \midrule
+Naive Score ($\ge 70$) & 4 & 18 & 0 & 18 & 18.2\% & 100.0\% & 10.0\% \\
+\textbf{SENTINEL V3.6} & \textbf{15} & \textbf{1} & \textbf{17} & \textbf{7} & \textbf{93.8\%} & \textbf{5.6\%} & \textbf{80.0\%} \\ \bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Threshold Sensitivity and Online Calibration}
+Table~\ref{tab:tradeoff} illustrates the live operator threshold sweep computed by `ConfusionMatrixTracker`, allowing commanders to tighten thresholds ($T=85\% \rightarrow \text{FPR}=0\%$) when responder bandwidth is scarce. Logistic Regression calibration on the 40-tip corpus converged cleanly with mean positive posterior $74.6\%$ vs. negative $25.4\%$, learning strongest negative penalty weights for burst duplicate risk ($-1.80$), low specificity ($-1.45$), and anchor/LKP physics violations ($-0.89, -0.88$).
+
+\begin{table}[t]
+\centering
+\caption{Measured Threshold Sweep: Precision vs. Recall \& FPR Trade-Off}
+\label{tab:tradeoff}
+\begin{tabular}{@{}ccccc@{}}
+\toprule
+\textbf{Threshold} & \textbf{FP / FN} & \textbf{Precision} & \textbf{Recall} & \textbf{FPR} \\ \midrule
+$T=50\%$ -- $70\%$ & 3 / 7 & 83.3\% & 68.2\% & 16.7\% \\
+$T=80\%$ & 1 / 15 & 87.5\% & 31.8\% & 5.6\% \\
+$T=85\%$ & 0 / 21 & 100.0\% & 4.5\% & 0.0\% \\ \bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Computational Latency and End-to-End Verification}
+Table~\ref{tab:latency} details measured single-pass CPU execution times alongside full module integration verification: blueprint A* accurately isolates the nearest exit (`Fire Exit B (East)` at `13.07 m` vs. `24.99 m` main lobby and `35.04 m` west stairwell), while PuLP CBC produces optimal 3-unit responder allocation in `24.46 ms` (`total ETA = 231.9 s`). All six backend/engine test suites pass in `1.34 s`, and live HTTP verification against the production container confirms `401` enforcement on unauthenticated command writes alongside `200` responses across JWT auth, SSE, and mobile responder endpoints.
+
+\begin{table}[t]
+\centering
+\caption{Measured Module Latencies and Solver Outputs}
+\label{tab:latency}
+\begin{tabular}{@{}llc@{}}
+\toprule
+\textbf{Subsystem Module} & \textbf{Primary Workload} & \textbf{Latency (ms)} \\ \midrule
+False-Positive Triage + DBSCAN & 7-signal eval + clustering & 1.13 \\
+Tobler Anisotropic Isochrone & 24-vertex exhaust polygon & 0.14 \\
+Mumbai Rail + FASTag Network & 17 rail + 5 toll chokepoints & 0.06 \\
+Indic NLP + Time + Indoor Regex & Devanagari/Hinglish extract & 1.75 \\
+OpenCV Blueprint A* Solver & 3 exits + wall distance xform & 24.57 \\
+PuLP CBC MILP Optimizer & 4 responders x 3 indoor tasks & 24.46 \\
+Vision CV Pipeline & YuNet/SFace + GrabCut HSV + dHash & 36.17 \\
+BSA Section 63 Generator & SHA-256 chain + evidence cert & 0.48 \\ \bottomrule
+\end{tabular}
+\end{table}
+
+\section{Conclusion and Future Scope}
+SENTINEL demonstrates that combining kinematic physics constraints, unsupervised spatio-temporal clustering, closed-loop confusion-matrix learning, OpenCV indoor pathfinding, MILP responder allocation, and statutory cryptography transforms noisy public reporting into reliable tactical containment within milliseconds. Future directions include cross-floor 3D stairwell graphs linking stacked multi-floor blueprints, transformer-based vernacular NER, and benchmark evaluation on multi-agency CCTV feeds backed by persistent PostGIS cloud clusters.
+
+\begin{thebibliography}{00}
+\bibitem{goodchild2010} M. F. Goodchild and J. A. Glennon, ``Crowdsourcing geographic information for disaster response: A research frontier,'' \textit{Int. J. Digital Earth}, vol. 3, no. 3, pp. 231--241, 2010.
+\bibitem{castillo2011} C. Castillo, M. Mendoza, and B. Poblete, ``Information credibility on Twitter,'' in \textit{Proc. 20th Int. Conf. World Wide Web (WWW)}, 2011, pp. 675--684.
+\bibitem{chainey2013} S. Chainey and J. Ratcliffe, \textit{GIS and Crime Mapping}. Chichester, U.K.: Wiley, 2013.
+\bibitem{tobler1993} W. Tobler, ``Three presentations on geographical analysis and modeling: Non-isotropic geographic modeling,'' \textit{NCGIA Tech. Rep. 93-1}, Univ. California, Santa Barbara, 1993.
+\bibitem{shalev2014} K. Shalev, C. Willis, and L. Alison, ``The use of geographic profiling in missing persons investigations,'' \textit{J. Investigative Psychol. Offender Profiling}, vol. 11, no. 2, pp. 131--145, 2014.
+\bibitem{ray2019} P. P. Ray, N. Thapa, and D. Dash, ``Performance evaluation of LoRaWAN for disaster management applications,'' \textit{IEEE Access}, vol. 7, pp. 102--114, 2019.
+\bibitem{rose2020} S. Rose, O. Borchardt, S. Mitchell, and C. Brooks, ``Zero Trust Architecture,'' \textit{NIST Special Publication 800-207}, 2020.
+\bibitem{bsa2023} Ministry of Law and Justice, India, ``The Bharatiya Sakshya Adhiniyam, 2023 (Section 63: Admissibility of Electronic Records),'' \textit{The Gazette of India}, Dec. 2023.
+\end{thebibliography}
+
+\end{document}

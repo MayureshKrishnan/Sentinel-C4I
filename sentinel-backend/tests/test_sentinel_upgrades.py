@@ -418,10 +418,20 @@ class SentinelUpgradeTests(unittest.TestCase):
         )
         self.assertEqual(custom_net["railway_nodes"][0]["id"], "NDLS")
 
-        # 3. Multi-embedding L2 centroid merge & Adaptive DBSCAN eps_km
+        # 3. Multi-embedding L2 centroid merge & high-res photo OpenCV 5.x compatibility + Adaptive DBSCAN eps_km
         v_eng = VisionCVEngine()
         merged = v_eng.merge_face_embeddings([[1.0] + [0.0] * 127, [0.0, 1.0] + [0.0] * 126])
         self.assertEqual(len(merged), 128)
+        from PIL import Image as _PILImage, ImageDraw as _PILDraw
+        import io as _io, base64 as _b64
+        hi_buf = _io.BytesIO()
+        hi_img = _PILImage.new("RGB", (160, 160), (20, 60, 190))
+        hi_draw = _PILDraw.Draw(hi_img)
+        hi_draw.rectangle([30, 30, 130, 130], fill=(35, 85, 220))
+        hi_draw.line([0, 0, 159, 159], fill=(220, 230, 255), width=3)
+        hi_img.save(hi_buf, format="PNG")
+        hi_res = v_eng.analyze_tip_image("data:image/png;base64," + _b64.b64encode(hi_buf.getvalue()).decode("ascii"), case_cloth="Blue shirt")
+        self.assertTrue(hi_res["is_valid_image"])
         self.assertGreater(compute_adaptive_eps_km(0.6, "VEHICULAR_SUSPECT", 2), compute_adaptive_eps_km(0.6, "ELDERLY", 20))
 
         # 4. Volunteer GPS heartbeat & health-detail & SSE & frontend pages
