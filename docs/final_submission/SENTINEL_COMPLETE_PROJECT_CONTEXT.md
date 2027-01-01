@@ -109,27 +109,35 @@ The following features/libraries are **NOT** part of the active SENTINEL V3.6 sy
   * `GET /api/v1/system/health-detail`, `/confusion-matrix`, `/indoor-guidance`, `/isochrone`, `/events/stream?once=1`, `/volunteer_mobile.html`, `/pipeline.html`, `/dashboard.html`, `/js/sentinel_common.js` -> all `200`.
 
 ### 4.2 Reproducible N=40 Adversarial Triage Benchmark (Measured on `benchmark_reproducible.py`, `use_calibrated_weights=False`, Default `T=70%`)
-Workload composition (`N = 40` tips anchored to a Mumbai Dadar case, **zero real police agency records**): `16` corroborated true indoor sightings across 4 clusters (`base_score = 72–80`, realistic non-strawman citizen scores), `6` stale low-specificity isolated true tips (`base_score = 55`, age `55 min`), `8` impossible-travel spoofs (`>120 km/h`, `base_score = 78`), `6` rapid burst duplicates from one reporter (`base_score = 75`), and `4` anchor-contradicting hoaxes (`base_score = 74`).
+Workload composition (`N = 40` tips anchored to a Mumbai Dadar case, **zero real police agency records**): Every `"citizen"` / `"Visual Sighting"` tip receives a **label-blind channel prior `base_score = 72`**, and `"police"` / `"Police CCTV"` tips receive **`base_score = 80`** (`channel_prior_score()` — zero label inspection):
+* `16` corroborated true indoor sightings across 4 clusters (`4` police CCTV `base_score=80`, `12` citizen `base_score=72`),
+* `6` stale low-specificity isolated true tips (`citizen`, `base_score=72`, age `55 min`),
+* `8` impossible-travel spoofs (`citizen`, `>120 km/h`, `base_score=72`),
+* `6` rapid burst duplicates from one reporter (`citizen`, `base_score=72`),
+* `4` anchor-contradicting hoaxes (`citizen`, `base_score=72`).
 
-| Pipeline / Ablation Variant | TP | FP | TN | FN | Precision | Recall | FPR | Accuracy | F1 (`2TP/(2TP+FP+FN)`) |
+| Pipeline / Ablation Variant | TP | FP | TN | FN | Precision | Recall | FPR | Accuracy | F1 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **1. Accept-All (No Triage)** | 22 | 18 | 0 | 0 | 55.0% | 100.0% | 100.0% | 55.0% | 71.0% |
-| **2. Unfiltered Score Gate (`base_score >= 70`)** | 16 | 18 | 0 | 6 | 47.1% | 72.7% | 100.0% | 40.0% | 57.1% |
-| **3. Simple Rules Only (Speed $\le 110$ + Burst Filter, `>= 70`)** | 16 | 5 | 13 | 6 | 76.2% | 72.7% | 27.8% | 72.5% | 74.4% |
-| **4. Full SENTINEL V3.6 Pipeline (`T=70%`, Uncalibrated Weights)** | **15** | **1** | **17** | **7** | **93.8%** | **68.2%** | **5.6%** | **80.0%** | **78.9%** |
+| **2. Blind Score Gate (`base_score >= 70`)** | 22 | 18 | 0 | 0 | 55.0% | 100.0% | 100.0% | 55.0% | 71.0% |
+| **3. Verified-Channel Only (`base_score >= 75`)** | 4 | 0 | 18 | 18 | 100.0% | 18.2% | 0.0% | 55.0% | 30.8% |
+| **4. Speed+Dedup Rules Only (LKP $\le 110$ + Burst Filter)** | 22 | 5 | 13 | 0 | 81.5% | 100.0% | 27.8% | 87.5% | 89.8% |
+| **5. Full SENTINEL V3.6 Pipeline (`T=70%`, Uncalibrated)** | **15** | **1** | **17** | **7** | **93.8%** | **68.2%** | **5.6%** | **80.0%** | **78.9%** |
+
+*Precision–Recall Trade-Off Note:* Baseline 4 achieves higher raw accuracy/F1 (`87.5%` / `89.8%`) solely because it blindly dispatches teams on all `6` 55-minute-old low-specificity reports AND fails to catch any of the `4` anchor-contradicting hoaxes (`FP=5, FPR=27.8%`). Full SENTINEL reduces False Positive Rate by 5x (**`27.8% -> 5.6%`**) and raises dispatch Precision (**`81.5% -> 93.8%`**) by quarantining stale vague noise and anchor hoaxes.
 
 **Exact Error Breakdown (`FP=1, FN=7`):**
 * **1 False Positive (`T-SPAM-0`):** The very first submission from `BotReporter_X` inside a crowded Dadar cluster (`spam_duplicate_risk = 0.0` at $t=0$); all 5 subsequent bot duplicates (`T-SPAM-1..5`) were quarantined.
-* **7 False Negatives (`T-STALE-0..5` + `T-TRUE-2-0`):** 6 isolated 55-minute-old low-specificity tips (`T-STALE-0..5`, `cred = 0.08–19.19`) intentionally withheld from high-priority dispatch, plus the **7th FN (`T-TRUE-2-0`)**, which was the first sighting of Cluster 2 arriving 3 minutes after `T-ANCHOR-0` (`39.4 km/h` anchor jump, `cred = 44.72`) and routed safely to `NEEDS_CROSS_CHECK` before witness #2 arrived.
+* **7 False Negatives (`T-STALE-0..5` + `T-TRUE-2-0`):** `6` isolated 55-minute-old low-specificity tips (`T-STALE-0..5`, `cred = 1.57–20.68`) intentionally withheld from dispatch, plus the **7th FN (`T-TRUE-2-0`)**, which was the first sighting of Cluster 2 arriving 3 minutes after `T-ANCHOR-0` (`39.4 km/h` anchor jump, `cred = 44.72`) and routed safely to `NEEDS_CROSS_CHECK` before witness #2 arrived.
 
-**Threshold Sensitivity Sweep (Fixed in `confusion_matrix.py` to match hard quarantine gates):**
+**Threshold Sensitivity Sweep (Reconciled in `confusion_matrix.py`):**
 * `T = 50%, 60%, 70%`: `TP = 15, FP = 1, TN = 17, FN = 7` | Precision = `93.8%`, Recall = `68.2%`, FPR = `5.6%`
 * `T = 80%`: `TP = 7, FP = 1, TN = 17, FN = 15` | Precision = `87.5%`, Recall = `31.8%`, FPR = `5.6%`
 * `T = 85%`: `TP = 1, FP = 0, TN = 18, FN = 21` | Precision = `100.0%`, Recall = `4.5%`, FPR = `0.0%`
 
-**Logistic Regression Calibration & Out-of-Sample 5-Fold Stratified CV:**
-* **Stratified 5-Fold CV (`N=40`, `shuffle=True`, `random_state=42`, out-of-fold):** Accuracy = **`95.0%`**, F1 = **`95.5%`**, ROC-AUC = **`0.9545`**.
-* **All 7 In-Sample Coefficients (note small `N=40` sample caveat):** `impossible_travel_lkp: -0.8815`, `impossible_travel_anchor: -0.8873`, `spam_duplicate_risk: -1.7981`, `staleness_risk: +0.8506` *(dataset artifact because all 6 stale samples had ground-truth TRUE while bots were fresh — hence why hard physics gates remain active when `use_calibrated_weights=False`)*, `low_specificity_risk: -1.4496`, `uncorroborated_risk: -1.0208`, `attribute_conflict_risk: 0.0` (zero attribute conflicts in benchmark corpus).
+**Logistic Regression Calibration & Leakage-Free 5-Fold `StratifiedGroupKFold` CV:**
+* **Grouped Cross-Validation (`StratifiedGroupKFold(n_splits=5)` grouped by cluster/bot/reporter):** **Accuracy = `85.0%`**, **F1 = `88.0%`**, **ROC-AUC = `0.6667`**. *(Separating clone bots across folds prevents data leakage; the modest `0.6667` grouped ROC-AUC across `N=40` explains why hard physics rules remain the default over unconstrained Logistic Regression until larger field-labeled datasets are collected.)*
+* **All 7 In-Sample Coefficients (`N=40`, `intercept=1.7978`):** `impossible_travel_lkp: -0.8815`, `impossible_travel_anchor: -0.8873`, `spam_duplicate_risk: -1.7981`, `staleness_risk: +0.8506` *(dataset artifact because all 6 stale samples had ground-truth TRUE while bots were fresh)*, `low_specificity_risk: -1.4496`, `uncorroborated_risk: -1.0208`, `attribute_conflict_risk: 0.0` (zero attribute conflicts in corpus).
 
 ### 4.3 Multi-Run Hardware & Module Latencies (`AMD64 Family 25 Model 117`, 12 Logical Cores, 16.4 GB RAM, Windows 10/Python 3.10)
 * **7-Signal Tip Evaluation (`evaluate_tip`, `N=100`):** `0.06 ± 0.01 ms` (`1.13 ms` single-pass including full sequential ST-DBSCAN rebuild)
