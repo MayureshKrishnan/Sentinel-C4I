@@ -87,11 +87,17 @@ class ConfusionMatrixTracker:
                 cred = float(t.get("credibility_score") if t.get("credibility_score") is not None else t.get("final_score") or 0)
                 fp_risk = float(t.get("fp_risk_score") or 0)
                 cc = t.get("cross_check_summary") or {}
+                sig = t.get("fp_signals") or {}
                 distinct_rep = int(cc.get("distinct_reporters", 1))
-                trusted = t.get("signal_type") in ("CCTV Match",) or t.get("reporter_type") in ("transit", "volunteer")
+                trusted = t.get("signal_type") in ("CCTV Match", "Police CCTV") or t.get("reporter_type") in ("transit", "volunteer", "police")
+                hard_quarantine = (
+                    float(sig.get("impossible_travel_lkp", 0.0)) >= 1.0
+                    or float(sig.get("impossible_travel_anchor", 0.0)) >= 0.95
+                    or float(sig.get("spam_duplicate_risk", 0.0)) >= 0.70
+                )
 
                 corrob_ok = (not require_distinct_corroboration) or (distinct_rep >= 2) or (trusted and fp_risk < 25.0)
-                pred_pos = (cred >= thresh) and (fp_risk < quarantine_fp_threshold) and corrob_ok
+                pred_pos = (not hard_quarantine) and (cred >= thresh) and (fp_risk < quarantine_fp_threshold) and corrob_ok
 
                 if gt_true:
                     if pred_pos:
